@@ -44,7 +44,7 @@ using namespace ARDOUR;
 static const float kRowHeight    = 56;
 static const float kRulerHeight  = 22;
 static const float kHeaderWidth  = 250;
-static const float kPixelsPerSec = 40; // shortcut: fixed zoom; add Cmd+wheel zoom when editing needs it
+static const float kDefaultPixelsPerSec = 40;
 
 enum {
 	kMsgPulse      = 'puls',
@@ -64,6 +64,8 @@ enum {
 	kMsgRedo       = 'Ered',
 	kMsgSplit      = 'Espl',
 	kMsgDelete     = 'Edel',
+	kMsgZoomIn     = 'Vzin',
+	kMsgZoomOut    = 'Vzou',
 };
 
 RouteVector
@@ -268,10 +270,23 @@ public:
 	void SetScroll (float x) { _scroll = x; Invalidate (); }
 	float Scroll () const { return _scroll; }
 
-	float X (samplepos_t s) const { return s * kPixelsPerSec / _session->nominal_sample_rate () - _scroll; }
+	float PixelsPerSec () const { return _pps; }
+
+	/* zoom by factor, keeping the time under anchor_x (view coordinates) in place;
+	 * returns the new scroll offset */
+	float Zoom (float factor, float anchor_x)
+	{
+		double t = (anchor_x + _scroll) / _pps;
+		_pps     = std::min (4000.f, std::max (2.f, _pps * factor));
+		_scroll  = std::max (0., t * _pps - anchor_x);
+		Invalidate ();
+		return _scroll;
+	}
+
+	float X (samplepos_t s) const { return s * _pps / _session->nominal_sample_rate () - _scroll; }
 	samplepos_t Sample (float x) const
 	{
-		double s = (x + _scroll) * _session->nominal_sample_rate () / kPixelsPerSec;
+		double s = (x + _scroll) * _session->nominal_sample_rate () / _pps;
 		return s < 0 ? 0 : (samplepos_t)s;
 	}
 
@@ -289,7 +304,7 @@ public:
 			}
 		}
 		end = std::max (end, _session->audible_sample ());
-		return std::max<float> (60.f, end / (float)_session->nominal_sample_rate () + 10.f) * kPixelsPerSec;
+		return std::max (60.f * _pps, (end / (float)_session->nominal_sample_rate () + 10.f) * _pps);
 	}
 
 	/* changes when regions are added, moved, resized or removed */
@@ -333,16 +348,31 @@ public:
 		SetHighUIColor (B_PANEL_TEXT_COLOR);
 		SetFont (be_plain_font);
 		SetFontSize (be_plain_font->Size () * 0.85);
-		for (int sec = std::max (0, (int)(_scroll / kPixelsPerSec)); ; ++sec) {
-			float x = sec * kPixelsPerSec - _scroll;
+		/* minor ticks at least 14 px apart, a label every 5 (room for "0:00.00") */
+		static const double steps[] = { 0.01, 0.02, 0.1, 0.2, 1, 2, 6, 12, 60, 120, 600 };
+		double step = steps[sizeof (steps) / sizeof (steps[0]) - 1];
+		for (double st : steps) {
+			if (st * _pps >= 14) {
+				step = st;
+				break;
+			}
+		}
+		for (long n = std::max (0L, (long)(_scroll / _pps / step)); ; ++n) {
+			float x = n * step * _pps - _scroll;
 			if (x > b.right) {
 				break;
 			}
-			bool major = sec % 5 == 0;
+			bool major = n % 5 == 0;
 			StrokeLine (BPoint (x, kRulerHeight - (major ? 9 : 4)), BPoint (x, kRulerHeight - 1));
 			if (major) {
+				double  t = n * step;
+				int     m = (int)(t / 60);
 				BString label;
-				label.SetToFormat ("%d:%02d", sec / 60, sec % 60);
+				if (step < 0.2) {
+					label.SetToFormat ("%d:%05.2f", m, t - m * 60);
+				} else {
+					label.SetToFormat ("%d:%02d", m, (int)(t - m * 60 + 0.5));
+				}
 				DrawString (label, BPoint (x + 3, kRulerHeight - 8));
 			}
 		}
@@ -422,7 +452,7 @@ public:
 		if (!ar || !visible.IsValid () || visible.Width () < 1) {
 			return;
 		}
-		double spp     = _session->nominal_sample_rate () / kPixelsPerSec;
+		double spp     = _session->nominal_sample_rate () / _pps;
 		int    npeaks  = (int)visible.Width () + 1;
 		std::vector<PeakData> peaks (npeaks);
 		samplecnt_t offset = (samplecnt_t)((visible.left - r.left) * spp);
@@ -463,6 +493,21 @@ public:
 		RunInApp ([session, s] { session->request_locate (s); });
 	}
 
+	void MessageReceived (BMessage* msg) override
+	{
+		float dy = 0;
+		if (msg->what == B_MOUSE_WHEEL_CHANGED && (modifiers () & B_COMMAND_KEY) && msg->FindFloat ("be:wheel_delta_y", &dy) == B_OK && dy != 0) {
+			BPoint   where;
+			uint32   buttons;
+			GetMouse (&where, &buttons, false);
+			BMessage zoom (dy < 0 ? kMsgZoomIn : kMsgZoomOut);
+			zoom.AddFloat ("anchor", where.x);
+			Window ()->PostMessage (&zoom);
+			return;
+		}
+		BView::MessageReceived (msg);
+	}
+
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
 	{
 		if (_dragging && where.x - _drag_from != _drag_dx) {
@@ -484,7 +529,7 @@ public:
 			return; // a click only selects
 		}
 		std::shared_ptr<Region> reg = _selected;
-		samplepos_t pos = std::max<samplepos_t> (0, reg->position_sample () + (samplepos_t)(dx * _session->nominal_sample_rate () / kPixelsPerSec));
+		samplepos_t pos = std::max<samplepos_t> (0, reg->position_sample () + (samplepos_t)(dx * _session->nominal_sample_rate () / _pps));
 		ARDOUR::Session* session = _session;
 		RunInApp ([session, reg, pos] {
 			session->begin_reversible_command ("move region");
@@ -505,6 +550,7 @@ private:
 	bool                    _dragging  = false;
 	float                   _drag_from = 0;
 	float                   _drag_dx   = 0;
+	float                   _pps       = kDefaultPixelsPerSec;
 };
 
 /* ---- editor window ------------------------------------------------------- */
@@ -544,6 +590,14 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	edit->AddItem (Item ("Split at playhead", kMsgSplit)); // bare S, as in Ardour (Alt+S is Save)
 	edit->AddItem (Item ("Delete", kMsgDelete));        // Delete or Backspace
 	bar->AddItem (edit);
+
+	BMenu* view = new BMenu ("View");
+	view->AddItem (Item ("Zoom in", kMsgZoomIn, '+'));
+	view->AddItem (Item ("Zoom out", kMsgZoomOut, '-'));
+	bar->AddItem (view);
+	/* Alt++ arrives as Alt+= (or Alt+Shift+=) on most keymaps */
+	AddShortcut ('=', B_COMMAND_KEY, new BMessage (kMsgZoomIn));
+	AddShortcut ('+', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage (kMsgZoomIn));
 
 	BMenu* track = new BMenu ("Track");
 	track->AddItem (Item ("Add audio track…", kMsgAddAudio, 'T', B_SHIFT_KEY));
@@ -696,7 +750,7 @@ EditorWindow::Pulse ()
 	float visible = _timeline->Bounds ().Width ();
 	_hscroll->SetRange (0, std::max (0.f, width - visible));
 	_hscroll->SetProportion (std::min (1.f, visible / width));
-	_hscroll->SetSteps (kPixelsPerSec, visible * 0.9);
+	_hscroll->SetSteps (_timeline->PixelsPerSec (), visible * 0.9);
 	float x = _timeline->X (pos) + _hscroll->Value ();
 	if (rolling && (x > _hscroll->Value () + visible * 0.9 || x < _hscroll->Value ())) {
 		_hscroll->SetValue (x - visible * 0.1);
@@ -778,6 +832,26 @@ EditorWindow::MessageReceived (BMessage* msg)
 		case kMsgPulse:
 			Pulse ();
 			break;
+
+		case kMsgZoomIn:
+		case kMsgZoomOut: {
+			/* around the pointer for Command+wheel, else the playhead (or the left edge) */
+			float anchor;
+			if (msg->FindFloat ("anchor", &anchor) != B_OK) {
+				anchor = _timeline->X (_session->audible_sample ());
+				if (anchor < 0 || anchor > _timeline->Bounds ().Width ()) {
+					anchor = 0;
+				}
+			}
+			float scroll  = _timeline->Zoom (msg->what == kMsgZoomIn ? 1.5f : 1 / 1.5f, anchor);
+			float width   = _timeline->ContentWidth ();
+			float visible = _timeline->Bounds ().Width ();
+			_hscroll->SetRange (0, std::max (0.f, width - visible));
+			_hscroll->SetProportion (std::min (1.f, visible / width));
+			_hscroll->SetValue (scroll);
+			_timeline->SetScroll (_hscroll->Value ());
+			break;
+		}
 
 		case kMsgUndo:
 		case kMsgRedo:
