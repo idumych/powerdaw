@@ -12,6 +12,7 @@
 #include <FilePanel.h>
 #include <FindDirectory.h>
 #include <Path.h>
+#include <image.h>
 
 #include <cstdlib>
 #include <iostream>
@@ -629,9 +630,31 @@ App::QuitRequested ()
 	return true;
 }
 
+/* The paths libardour reads, from where the binary is (PREFIX/lib/ardour9/PowerDAW),
+ * unless a launcher already set them: Tracker and Deskbar start the binary as is. */
+static void
+set_ardour_paths ()
+{
+	image_info info;
+	int32      cookie = 0;
+	while (get_next_image_info (B_CURRENT_TEAM, &cookie, &info) == B_OK && info.type != B_APP_IMAGE) {
+	}
+	if (info.type != B_APP_IMAGE) {
+		return;
+	}
+	std::string libdir = Glib::path_get_dirname (info.name);              // PREFIX/lib/ardour9
+	std::string major  = PBD::basename_nosuffix (libdir);                 // ardour9
+	std::string prefix = Glib::path_get_dirname (Glib::path_get_dirname (libdir));
+	setenv ("ARDOUR_DATA_PATH", Glib::build_filename (prefix, "share", major).c_str (), 0);
+	setenv ("ARDOUR_CONFIG_PATH", Glib::build_filename (prefix, "etc", major).c_str (), 0);
+	setenv ("ARDOUR_DLL_PATH", libdir.c_str (), 0);
+	setenv ("VAMP_PATH", Glib::build_filename (libdir, "vamp").c_str (), 0);
+}
+
 int
 main (int, char**)
 {
+	set_ardour_paths ();
 	App app;
 	app.Run ();
 	/* shortcut: no ARDOUR::cleanup (), the process ends right after; call it

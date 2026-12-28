@@ -36,7 +36,8 @@ def build(bld):
     obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
     if bld.is_defined('HAVE_USB'):
         obj.uselib  += ' USB'
-    obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation' ]
+    # find libardour & co next to the binary, so Tracker and Deskbar can start it
+    obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation', '-Wl,-rpath,$ORIGIN' ]
     obj.install_path = os.path.join(bld.env['LIBDIR'])
 
     # resources: rc compiles the .rdef files, xres adds them to the binary

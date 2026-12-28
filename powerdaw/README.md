@@ -4,7 +4,9 @@ A native digital audio workstation for Renku OS (and Haiku), built on Ardour's
 engine: BWindows, BViews and BMenus over libardour, instead of Ardour's GTK front
 end. It's built with the rest of the tree when you configure with `--no-gui` on
 Haiku/Renku (`tools/renku/configure.sh`), installed as `lib/ardour9/PowerDAW`, and
-started through the `powerdaw` launcher.
+started from Tracker or the Deskbar like any app (it finds its libraries
+through an `$ORIGIN` rpath and its data from its own location), or from a
+Terminal with the `powerdaw` launcher.
 
 PowerDAW is based on [Ardour](https://ardour.org) (GPL-2.0-or-later) and is under
 the same licence. It is not affiliated with or endorsed by the Ardour project.
@@ -49,8 +51,8 @@ reopen from the recent list and through the open panel. Screenshots are in
   - Space and Home are bare-key shortcuts (Ardour's), handled only when the focus
     isn't a text field.
   - Not checked yet: Tab order through every control, and a 15 pt system font.
-  - The launcher sets the library paths; Tracker and Deskbar can't start the
-    installed binary directly yet.
+  - `waf install` doesn't keep file attributes: run `mimeset -f` on the installed
+    `lib/ardour9/PowerDAW` once, so Tracker knows its signature and icon.
 
 ## Icon
 
