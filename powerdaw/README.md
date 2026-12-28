@@ -28,7 +28,8 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 | Editor: editing | Works | Click selects a region, drag moves it along its track, S splits at the playhead (the selected region, else all under it), Delete removes it; Edit ▸ Undo/Redo (Alt+Z, Alt+Shift+Z) |
 | Package | Works | `sh powerdaw/tools/build-hpkg.sh` on Renku x86_64 makes `powerdaw-0.1.0-1-x86_64.hpkg` (apps/PowerDAW, Deskbar entry, the `ardour9-*` tools; requires worked out from the binaries). Installed with `pkgman` on a clean Renku VM, it pulled in its 27 dependencies, recorded headless and from the app |
 | Trimming, moving between tracks | Works | Drag a region's edge to trim it (it stops at the end of the recorded audio), drag it up or down to another track of the same type; both undo |
-| Not started | — | Plugins and their windows, routing, export, MIDI editing |
+| Export | Works | File ▸ Export… (Alt+E): a name, a folder and one of Ardour's export presets (WAV, CD, FLAC, Ogg/Vorbis, Streaming, mp3); exports the whole session from the master bus with progress and Cancel, asks before it replaces files, and removes the files of a cancelled export. mp3 needs the `ffmpeg6_tools` package. On the Media Kit backend it runs as fast as the CPU allows (`tools/renku/export.lua` measures it) |
+| Not started | — | Plugins and their windows, routing, MIDI editing |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
 QEMU's pointer and keyboard): create a session, add two tracks, arm them, record

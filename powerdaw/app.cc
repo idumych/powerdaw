@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "export_window.h"
 #include "windows.h"
 
 #include <AboutWindow.h>
@@ -465,6 +466,9 @@ App::CloseSession (bool ask)
 	if (!_session) {
 		return true;
 	}
+	if (!CloseExport ()) {
+		return false;
+	}
 	if (ask && _session->dirty ()) {
 		std::string text = "Save changes to the session \"" + _session->name () + "\" before closing?";
 		BAlert* alert = new BAlert ("PowerDAW", text.c_str (), "Cancel", "Don't save", "Save",
@@ -643,6 +647,12 @@ App::MessageReceived (BMessage* msg)
 
 		case kMsgShowMixer:
 			ShowMixer ();
+			break;
+
+		case kMsgShowExport:
+			if (_session) {
+				ShowExport (_session);
+			}
 			break;
 
 		case kMsgWindowClosed: {

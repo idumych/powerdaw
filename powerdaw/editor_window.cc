@@ -739,6 +739,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
+	file->AddItem (Item ("Export…", kMsgShowExport, 'E', 0, be_app));
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Settings…", kMsgShowSettings, ',', 0, be_app));
 	file->AddSeparatorItem ();

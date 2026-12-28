@@ -9,6 +9,7 @@ sources = [
         'app.cc',
         'dialogs.cc',
         'editor_window.cc',
+        'export_window.cc',
         'mixer_window.cc',
 ]
 
