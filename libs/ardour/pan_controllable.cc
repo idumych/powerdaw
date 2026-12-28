@@ -52,7 +52,10 @@ PanControllable::actually_set_value (double v, Controllable::GroupControlDisposi
 			break;
 	}
 
-	if (can_set) {
+	/* An automated position or width is played without regard to the other one, the panner
+	 * only narrows what doesn't fit. Take it here too, or the control shows (and records)
+	 * a value that isn't the one that sounds. */
+	if (can_set || automation_state () != Off) {
 		AutomationControl::actually_set_value (v, group_override);
 	}
 }

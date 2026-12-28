@@ -702,7 +702,7 @@ ControlList::editor_add (timepos_t const& time, double value, bool with_guard)
 		insert_position = when;
 		if (with_guard) {
 			add_guard_point (when, -GUARD_POINT_DELTA (when));
-			maybe_add_insert_guard (when);
+			maybe_add_insert_guard (when, unlocked_eval (when + GUARD_POINT_DELTA (when)));
 			i = lower_bound (_events.begin (), _events.end (), &cp, time_comparator);
 		}
 
@@ -806,18 +806,18 @@ ControlList::editor_add_ordered (OrderedPoints const & points, bool with_guard)
 }
 
 void
-ControlList::maybe_add_insert_guard (timepos_t const& time)
+ControlList::maybe_add_insert_guard (timepos_t const& time, double value)
 {
 	timepos_t when = ensure_time_domain (time);
 	// caller needs to hold writer-lock
 	if (most_recent_insert_iterator != _events.end ()) {
 		if ((*most_recent_insert_iterator)->when.earlier (when) > GUARD_POINT_DELTA (when)) {
 			/* Next control point is some distance from where our new point is
-			   going to go, so add a new point to avoid changing the shape of
-			   the line too much.  The insert iterator needs to point to the
+			   going to go, so add a new point where the line was (value) to
+			   avoid changing its shape.  The insert iterator needs to point to the
 			   new control point so that our insert will happen correctly. */
 			most_recent_insert_iterator = _events.insert (most_recent_insert_iterator,
-			                                              new ControlEvent (when + GUARD_POINT_DELTA (when), (*most_recent_insert_iterator)->value));
+			                                              new ControlEvent (when + GUARD_POINT_DELTA (when), value));
 
 			DEBUG_TRACE (DEBUG::ControlList, string_compose ("@%1 added insert guard point @ %2 = %3\n",
 			                                                 this, when + GUARD_POINT_DELTA (when),
@@ -938,8 +938,11 @@ ControlList::add (timepos_t const& time, double value, bool with_guards, bool wi
 			}
 
 			if (with_guards) {
+				/* before the points that make the line there are erased */
+				const double line = unlocked_eval (when + GUARD_POINT_DELTA (when));
+
 				most_recent_insert_iterator = erase_from_iterator_to (most_recent_insert_iterator, when + GUARD_POINT_DELTA (when));
-				maybe_add_insert_guard (when);
+				maybe_add_insert_guard (when, line);
 			} else {
 				most_recent_insert_iterator = erase_from_iterator_to (most_recent_insert_iterator, when);
 			}
@@ -1017,9 +1020,9 @@ ControlList::add (timepos_t const& time, double value, bool with_guards, bool wi
 			/* if the transport is stopped, add guard points */
 			if (!done && !_in_write_pass) {
 				add_guard_point (when, -GUARD_POINT_DELTA (when));
-				maybe_add_insert_guard (when);
+				maybe_add_insert_guard (when, unlocked_eval (when + GUARD_POINT_DELTA (when)));
 			} else if (with_guards) {
-				maybe_add_insert_guard (when);
+				maybe_add_insert_guard (when, unlocked_eval (when + GUARD_POINT_DELTA (when)));
 			}
 
 			if (!done) {

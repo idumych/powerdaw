@@ -491,6 +491,10 @@ Automatable::non_realtime_locate (samplepos_t now)
 void
 Automatable::non_realtime_transport_stop (samplepos_t now, bool /*flush_processors*/)
 {
+	/* what was recorded in one go is one step to undo: a panner's position and width
+	 * are always written together */
+	bool begun = false;
+
 	for (Controls::iterator li = controls().begin(); li != controls().end(); ++li) {
 		std::shared_ptr<AutomationControl> c =
 			std::dynamic_pointer_cast<AutomationControl>(li->second);
@@ -515,7 +519,16 @@ Automatable::non_realtime_transport_stop (samplepos_t now, bool /*flush_processo
 		c->stop_touch (timepos_t (now));
 		l->stop_touch (timepos_t (now));
 
-		c->commit_transaction (list_did_write);
+		XMLNode* before = list_did_write ? l->before () : 0;
+		if (before) {
+			if (!begun) {
+				_a_session.begin_reversible_command (string_compose (_("record %1 automation"), c->name ()));
+				begun = true;
+			}
+			_a_session.add_command (l->memento_command (before, &l->get_state ()));
+		} else if (!list_did_write) {
+			l->clear_history ();
+		}
 
 		l->write_pass_finished (timepos_t (now), Config->get_automation_thinning_factor ());
 
@@ -526,6 +539,10 @@ Automatable::non_realtime_transport_stop (samplepos_t now, bool /*flush_processo
 		if (l->automation_playback ()) {
 			c->set_value_unchecked (c->list ()->eval (timepos_t (now)));
 		}
+	}
+
+	if (begun) {
+		_a_session.commit_reversible_command ();
 	}
 }
 

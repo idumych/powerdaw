@@ -387,7 +387,7 @@ public:
 	std::shared_ptr<ControlList> cut_copy_clear (Temporal::timepos_t const &, Temporal::timepos_t const &, int op);
 	bool erase_range_internal (Temporal::timepos_t const & start, Temporal::timepos_t const & end, EventList &);
 
-	void     maybe_add_insert_guard (Temporal::timepos_t const & when);
+	void     maybe_add_insert_guard (Temporal::timepos_t const & when, double value);
 	iterator erase_from_iterator_to (iterator iter, Temporal::timepos_t const & when);
 	bool     maybe_insert_straight_line (Temporal::timepos_t const & when, double value);
 
