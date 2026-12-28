@@ -225,7 +225,7 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 		} else if ((possibly_recording & rec_ready) == rec_ready) {
 			/* count-in, pre-roll */
 			_capture_start_sample = _session.transport_sample ();
-		} else if (possibly_recording) {
+		} else if (possibly_recording & transport_rolling) {
 			/* already rolling, manual punch rec-arm/rec-en */
 			_accumulated_capture_offset = _playback_offset;
 		}

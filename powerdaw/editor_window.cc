@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "routing.h"
+#include "midi.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -59,6 +60,8 @@ enum {
 	kMsgLoop       = 'Tlop',
 	kMsgAddAudio   = 'Aaud',
 	kMsgAddMidi    = 'Amid',
+	kMsgAddRegion  = 'Areg',
+	kMsgPianoRoll  = 'Eprl',
 	kMsgTrackRec   = 'Krec',
 	kMsgTrackMute  = 'Kmut',
 	kMsgTrackSolo  = 'Ksol',
@@ -261,6 +264,18 @@ public:
 
 	std::shared_ptr<Region> Selected () const { return _selected; }
 	std::shared_ptr<Track>  SelectedTrack () const { return _selected_track; }
+	/* the MIDI track last clicked, else the first one */
+	std::shared_ptr<Track> MidiTrackToEdit () const
+	{
+		std::shared_ptr<Track> first;
+		for (size_t i = 0; i < _routes.size (); ++i) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
+			if (t && t->data_type () == DataType::MIDI && (!first || (int)i == _row)) {
+				first = t;
+			}
+		}
+		return first;
+	}
 	void ClearSelection () { _selected.reset (); _selected_track.reset (); Invalidate (); }
 
 	/* the row at y, or -1 */
@@ -363,7 +378,7 @@ public:
 			if (t && t->playlist ()) {
 				std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
 				for (auto const& reg : *regions) {
-					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted ();
+					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + NotesSignature (reg);
 				}
 			}
 		}
@@ -384,6 +399,7 @@ public:
 
 	void Draw (BRect update) override
 	{
+		Temporal::TempoMap::fetch (); // the first draw can come before the first pulse
 		BRect     b    = Bounds ();
 		rgb_color base = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
 		rgb_color line = tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT);
@@ -500,6 +516,7 @@ public:
 		SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
 		StrokeRoundRect (r, 3, 3);
 		DrawWaveform (reg, wave, r & update);
+		DrawRegionNotes (this, reg, wave, r & update, _pps / _session->nominal_sample_rate ());
 		if (sel) {
 			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
 			SetPenSize (2);
@@ -544,7 +561,17 @@ public:
 		MakeFocus (true);
 		std::shared_ptr<Region> reg;
 		std::shared_ptr<Track>  track;
+		int32                   clicks = 1;
+		Window ()->CurrentMessage ()->FindInt32 ("clicks", &clicks);
+		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
+			_row = RowAt (where.y);
+		}
 		if (RegionAt (where, reg, track)) {
+			if (clicks == 2 && reg->data_type () == DataType::MIDI) {
+				ARDOUR::Session* session = _session;
+				RunInApp ([session, track, reg] { OpenPianoRoll (session, track, reg); });
+				return;
+			}
 			/* click selects a region; dragging an edge trims it, dragging the
 			 * rest moves it along its track or to another one */
 			_selected       = reg;
@@ -559,6 +586,15 @@ public:
 		}
 		if (_selected) {
 			ClearSelection ();
+		}
+		if (clicks == 2 && where.y >= kRulerHeight && RowAt (where.y) >= 0) {
+			std::shared_ptr<Track> to      = std::dynamic_pointer_cast<Track> (_routes[_row]);
+			samplepos_t            at      = Sample (where.x);
+			ARDOUR::Session*       session = _session;
+			if (to && to->data_type () == DataType::MIDI) {
+				RunInApp ([session, to, at] { CreateMidiRegion (session, to, at); });
+			}
+			return;
 		}
 		/* click on empty space moves the playhead */
 		samplepos_t      s       = Sample (where.x);
@@ -664,6 +700,7 @@ public:
 				reg->set_position (timepos_t (start + by));
 			} else if (drag == DragStart) {
 				reg->trim_front (timepos_t (start + by));
+				FixNegativeStart (session, reg);
 			} else {
 				reg->trim_end (timepos_t (start + reg->length_samples () + by));
 			}
@@ -713,6 +750,7 @@ private:
 	std::shared_ptr<Track>  _selected_track;
 	DragKind                _drag      = DragNone;
 	int                     _drag_row  = 0;
+	int                     _row       = -1; // the last one clicked
 	bool                    _edge_cursor = false;
 	float                   _drag_from = 0;
 	float                   _drag_dx   = 0;
@@ -758,6 +796,8 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	edit->AddSeparatorItem ();
 	edit->AddItem (Item ("Split at playhead", kMsgSplit)); // bare S, as in Ardour (Alt+S is Save)
 	edit->AddItem (Item ("Delete", kMsgDelete));        // Delete or Backspace
+	edit->AddSeparatorItem ();
+	edit->AddItem (Item ("Open piano roll", kMsgPianoRoll, 'P', B_SHIFT_KEY));
 	bar->AddItem (edit);
 
 	BMenu* view = new BMenu ("View");
@@ -771,6 +811,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BMenu* track = new BMenu ("Track");
 	track->AddItem (Item ("Add audio track…", kMsgAddAudio, 'T', B_SHIFT_KEY));
 	track->AddItem (Item ("Add MIDI track…", kMsgAddMidi));
+	track->AddItem (Item ("Add MIDI region", kMsgAddRegion)); // at the playhead
 	AddRoutingItems (track, _session);
 	bar->AddItem (track);
 
@@ -1131,6 +1172,21 @@ EditorWindow::MessageReceived (BMessage* msg)
 					session->commit_reversible_command ();
 				}
 			});
+			break;
+		}
+
+		case kMsgAddRegion: {
+			std::shared_ptr<Track> to = _timeline->MidiTrackToEdit ();
+			if (to) {
+				RunInApp ([session, to] { CreateMidiRegion (session, to, session->audible_sample ()); });
+			}
+			break;
+		}
+
+		case kMsgPianoRoll: {
+			std::shared_ptr<Region> reg   = _timeline->Selected ();
+			std::shared_ptr<Track>  track = _timeline->SelectedTrack ();
+			RunInApp ([session, track, reg] { OpenPianoRoll (session, track, reg); });
 			break;
 		}
 
