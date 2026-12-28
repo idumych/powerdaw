@@ -104,8 +104,7 @@ else
 		read -r answer
 	fi
 	keep='^CHECK|^\[|^Error|PROBLEM'
-	LIBRARY_PATH="$LIB:${LIBRARY_PATH:-%A/lib:$HOME/config/non-packaged/lib:$HOME/config/lib:/boot/system/non-packaged/lib:/boot/system/lib}" \
-		limit 120 ardour9-lua "$DATA/powerdaw/audiocheck.lua" "$tmp/check"
+	limit 120 ardour9-lua "$DATA/powerdaw/audiocheck.lua" "$tmp/check"
 	keep=
 fi
 
