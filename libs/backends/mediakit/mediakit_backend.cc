@@ -166,7 +166,7 @@ void
 MediaKitBackend::launch_control_app ()
 {
 	entry_ref ref;
-	if (get_ref_for_path ("/boot/system/apps/Cortex", &ref) == B_OK) {
+	if (get_ref_for_path ("/boot/system/demos/Cortex", &ref) == B_OK) {
 		be_roster->Launch (&ref);
 	}
 }
@@ -321,7 +321,8 @@ MediaKitBackend::stop ()
 	}
 	_links.clear ();
 
-	r->ReleaseNode (_media_node);
+	/* drop our reference here, not through the roster: that release reaches the node in its own thread, and the node then waits for itself to quit */
+	_node->Release ();
 	_node = NULL;
 	_node_thread = -1;
 	unregister_ports ();
