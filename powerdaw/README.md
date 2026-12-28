@@ -25,12 +25,12 @@ ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 | Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet); headers and rows scroll together (scroll bar or wheel) under a fixed ruler |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; View ▸ Zoom in/out (Alt++, Alt+-) around the playhead, Alt+wheel around the pointer, with a ruler that adapts to the zoom |
 | Editor: waveforms | Works | Linear peaks of the first channel; quiet material is a thin band at the default track height |
-| Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
+| Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo. The strips scroll beside the master. The session window's shortcuts work here and in the Sends windows |
 | Editor: editing | Works | Click selects a region, drag moves it along its track, S splits at the playhead (the selected region, else all under it), Delete removes it; Edit ▸ Undo/Redo (Alt+Z, Alt+Shift+Z) |
 | Package | Works | `sh powerdaw/tools/build-hpkg.sh` on Renku x86_64 makes `powerdaw-0.1.0-1-x86_64.hpkg` (apps/PowerDAW, Deskbar entry, the `ardour9-*` tools; requires worked out from the binaries). Installed with `pkgman` on a clean Renku VM, it pulled in its 27 dependencies, recorded headless and from the app |
 | Trimming, moving between tracks | Works | Drag a region's edge to trim it (it stops at the end of the recorded audio), drag it up or down to another track of the same type; both undo |
 | Routing | Works | Each mixer strip has Input and Output menus (hardware, buses, master, None; targets that would make a feedback loop or have another number of channels are left out) showing the current connection. Sends… lists the buses: tick one to send to it, with its own level (always after the fader). Kept in the session. Routing between applications is Cortex's job |
-| Buses, renaming, removing | Works | Track ▸ Add bus… (mono/stereo), Rename ▸, Remove ▸ (asks first, can't be undone), also on a secondary click on a track header or mixer strip. Not while recording; an armed track can't be renamed. Pan on a stereo strip narrows the signal towards the edges |
+| Buses, renaming, removing | Works | Track ▸ Add bus… (mono/stereo), Rename ▸, Remove ▸ (asks first, can't be undone), also on a secondary click on a track header or mixer strip. Not while recording; an armed track can't be renamed. Fine while playing; removing one takes 0.1 s or more, until the engine has let go of its ports. Pan on a stereo strip narrows the signal towards the edges |
 | Not started | — | Plugins and their windows, export, MIDI editing |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
