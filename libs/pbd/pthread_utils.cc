@@ -418,10 +418,14 @@ pbd_realtime_pthread_create (
 	parm.sched_priority = pbd_absolute_rt_priority (policy, priority);
 
 	pthread_attr_init (&attr);
+#ifndef __HAIKU__ // Haiku: no policy attribute; sched_priority is the thread priority
 	pthread_attr_setschedpolicy (&attr, policy);
+#endif
 	pthread_attr_setschedparam (&attr, &parm);
 	pthread_attr_setscope (&attr, PTHREAD_SCOPE_SYSTEM);
+#ifndef __HAIKU__
 	pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+#endif
 	if (stacksize > 0) {
 		pthread_attr_setstacksize (&attr, stacksize + pbd_stack_size ());
 	}

@@ -5,6 +5,8 @@
 
 export GTK_PATH=@CONFDIR@:@LIBDIR@${GTK_PATH:+:$GTK_PATH}
 export LD_LIBRARY_PATH=@LIBDIR@${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+# Haiku/Renku: the runtime loader reads LIBRARY_PATH; when unset (e.g. over SSH) keep its default list
+export LIBRARY_PATH=@LIBDIR@:${LIBRARY_PATH:-%A/lib:$HOME/config/non-packaged/lib:$HOME/config/lib:/boot/system/non-packaged/lib:/boot/system/lib}
 
 # Running Ardour requires these 3 variables to be set
 

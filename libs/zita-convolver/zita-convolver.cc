@@ -667,10 +667,14 @@ Convlevel::start (int abspri, int policy)
 	parm.sched_priority = abspri;
 	pthread_attr_init (&attr);
 	pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+#ifndef __HAIKU__ // Haiku: no policy attribute; sched_priority is the thread priority
 	pthread_attr_setschedpolicy (&attr, policy);
+#endif
 	pthread_attr_setschedparam (&attr, &parm);
 	pthread_attr_setscope (&attr, PTHREAD_SCOPE_SYSTEM);
+#ifndef __HAIKU__
 	pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+#endif
 	pthread_attr_setstacksize (&attr, 0x10000); // 64kB
 	pthread_create (&_pthr, &attr, static_main, this);
 	pthread_attr_destroy (&attr);

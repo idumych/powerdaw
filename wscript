@@ -415,6 +415,20 @@ children = [
         'libs/auscan',
 ]
 
+# what --no-gui leaves out: the GTK front end, the libraries only it uses, and the
+# control surfaces (their settings pages and some drivers need gtkmm2ext/canvas)
+gui_children = [
+        'libs/surfaces',
+        'libs/clearlooks-newer',
+        'libs/tk/ztk', 'libs/tk/ydk-pixbuf', 'libs/tk/ydk', 'libs/tk/ytk',
+        'libs/tk/ztkmm', 'libs/tk/ydkmm', 'libs/tk/ytkmm', 'libs/tk/suil',
+        'libs/gtkmm2ext', 'libs/canvas', 'libs/widgets', 'libs/waveview',
+        'gtk2_ardour',
+]
+
+def active_children(env):
+    return [c for c in children if not (env['NO_GUI'] and c in gui_children)]
+
 i18n_children = [
         'gtk2_ardour',
         'libs/ardour',
@@ -962,6 +976,8 @@ def options(opt):
         '--qm-dsp-include', type='string', action='store',
         dest='qm_dsp_include', default='/usr/include/qm-dsp',
         help='Directory where the header files of qm-dsp can be found')
+    opt.add_option('--no-gui', action='store_true', default=False, dest='no_gui',
+                    help='Build only the engine, its libraries and the headless tools')
     opt.add_option ('--use-lld', action='store_true', default=False, dest='use_lld', help='Use LLD linker instead of ld (Linux only)')
 
     for i in children:
@@ -1161,7 +1177,7 @@ def configure(conf):
     # executing a test program is n/a when cross-compiling
     if Options.options.dist_target != 'mingw':
         if Options.options.dist_target != 'msvc' and re.search ("(open|net)bsd", sys.platform) is None:
-            if re.search ("freebsd", sys.platform) is not None:
+            if re.search ("freebsd|haiku", sys.platform) is not None:  # dlopen is in libc/libroot
                 conf.check_cc(
                         msg="Checking for function 'dlopen' in dlfcn.h",
                         fragment = "#include <dlfcn.h>\n int main(void) { dlopen (\"\", 0); return 0;}\n",
@@ -1324,7 +1340,8 @@ int main () { __int128 x = 0; return 0; }
 
     # always use localized gtk2
     conf.define('YTK', 1)
-    conf.define('HAVE_SUIL', 1)
+    if not Options.options.no_gui:  # suil (LV2 UI embedding) is built with the GTK front end
+        conf.define('HAVE_SUIL', 1)
 
     # Tell everyone that this is a waf build
 
@@ -1487,7 +1504,7 @@ int main () { __int128 x = 0; return 0; }
 
     if sys.platform == 'darwin':
         sub_config_and_use(conf, 'libs/appleutility')
-    elif re.search ("openbsd", sys.platform) is not None:
+    elif re.search ("openbsd|haiku", sys.platform) is not None:
         pass
     elif Options.options.dist_target != 'mingw' and Options.options.dist_target != 'msvc':
         sub_config_and_use(conf, 'tools/sanity_check')
@@ -1497,7 +1514,8 @@ int main () { __int128 x = 0; return 0; }
     if not (Options.options.dist_target == 'mingw' or Options.options.dist_target == 'msvc'):
         conf.env.append_value('LIB', 'm')
 
-    for i in children:
+    conf.env['NO_GUI'] = opts.no_gui
+    for i in active_children(conf.env):
         conf.recurse(i)
 
     # Fix utterly braindead FLAC include path to not smash assert.h
@@ -1643,7 +1661,7 @@ def build(bld):
 
     if sys.platform == 'darwin':
         bld.recurse('libs/appleutility')
-    elif re.search ("openbsd", sys.platform) is not None:
+    elif re.search ("openbsd|haiku", sys.platform) is not None:
         pass
     elif bld.env['build_target'] not in ('mingw', 'msvc'):
         bld.recurse('tools/sanity_check')
@@ -1654,7 +1672,7 @@ def build(bld):
         obj.chmod        = Utils.O755
         obj.install_path = bld.env['LIBDIR']
 
-    for i in children:
+    for i in active_children(bld.env):
         bld.recurse(i)
 
     if bld.env['build_target'] == 'msvc': #For using .def generator

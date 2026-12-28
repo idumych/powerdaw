@@ -38,6 +38,9 @@ typedef int socklen_t;
 #else
 #include <unistd.h>
 #include <sys/ioctl.h>
+#ifdef __HAIKU__
+#include <sys/sockio.h>
+#endif
 inline void closesocket(int s) { ::close(s); }
 #endif
 

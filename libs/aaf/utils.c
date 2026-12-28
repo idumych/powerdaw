@@ -32,6 +32,9 @@
 #include <arpa/inet.h>
 #include <mntent.h>
 #include <unistd.h> /* access() */
+#elif defined(__HAIKU__)
+#include <limits.h>
+#include <unistd.h> /* access() */
 #elif defined(__APPLE__) || defined(__NetBSD__)
 #include <sys/syslimits.h>
 #include <unistd.h> /* access() */

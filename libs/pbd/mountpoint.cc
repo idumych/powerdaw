@@ -105,7 +105,7 @@ mountpoint (string path)
 	return best;
 }
 
-#elif defined(PLATFORM_WINDOWS)
+#elif defined(PLATFORM_WINDOWS) || defined(__HAIKU__) // only used for Ardour 2 sessions
 #include <assert.h>
 string
 mountpoint (string path)
