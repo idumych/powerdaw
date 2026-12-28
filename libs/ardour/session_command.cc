@@ -131,7 +131,7 @@ Session::memento_command_factory(XMLNode *n)
 		    if (i != automation_lists.end()) {
 			    return new MementoCommand<AutomationList>(*i->second, before, after);
 		    }
-	    } else {
+	    } else if (n->get_property ("source-id", id) && sources.count (id)) {
 		    return new MementoCommand<AutomationList> (
 			    new MidiAutomationListBinder (n, sources),
 			    before, after

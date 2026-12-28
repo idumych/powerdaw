@@ -405,6 +405,7 @@ App::OpenSession (const std::string& folder)
 		ShowStart ();
 		return;
 	}
+	s->restore_history (""); // the engine saves it with the session, but leaves loading it to the front end
 	SessionReady (s, folder);
 }
 
