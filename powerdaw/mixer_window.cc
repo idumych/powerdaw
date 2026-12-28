@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "routing.h"
+#include "plugins.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -101,6 +102,8 @@ public:
 		_name->SetAlignment (B_ALIGN_CENTER);
 		_name->SetExplicitMaxSize (BSize (110, B_SIZE_UNSET));
 
+		_processors = new ProcessorBox (route);
+
 		_pan = new BSlider ("pan", NULL, Msg (kMsgMixPan, index), 0, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
 		_pan->SetModificationMessage (Msg (kMsgMixPan, index));
 		_pan->SetLimitLabels ("L", "R");
@@ -125,6 +128,7 @@ public:
 			.SetInsets (B_USE_SMALL_SPACING)
 			.Add (_name)
 			.Add (NewRoutingView (route))
+			.Add (_processors)
 			.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
 				.Add (_gain)
@@ -162,10 +166,12 @@ public:
 	{
 		float  db[2] = { -INFINITY, -INFINITY };
 		uint32 n     = std::min<uint32> (2, _route->peak_meter ()->output_streams ().n_audio ());
+		uint32 midi  = _route->peak_meter ()->output_streams ().n_midi (); // these come first
 		for (uint32 i = 0; i < n; ++i) {
-			db[i] = _route->peak_meter ()->meter_level (i, MeterPeak);
+			db[i] = _route->peak_meter ()->meter_level (midi + i, MeterPeak);
 		}
 		_meter->Set (n, db);
+		_processors->Sync ();
 
 		double gain = _route->gain_control ()->get_value ();
 		if (system_time () - _last_user > 500000) {
@@ -229,6 +235,7 @@ private:
 	BHandler*    _target;
 	bigtime_t    _last_user;
 	BStringView* _name;
+	ProcessorBox* _processors;
 	BSlider*     _pan;
 	BSlider*     _gain;
 	MeterView*   _meter;

@@ -22,7 +22,7 @@ ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 |---|---|---|
 | App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions, window frames and the chosen backend kept in `~/config/settings/PowerDAW_settings`; File ▸ Settings… (also on the start window) picks the audio backend (Media Kit by default); Help ▸ About PowerDAW |
 | Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
-| Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet); headers and rows scroll together (scroll bar or wheel) under a fixed ruler |
+| Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (with an instrument); headers and rows scroll together (scroll bar or wheel) under a fixed ruler |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; View ▸ Zoom in/out (Alt++, Alt+-) around the playhead, Alt+wheel around the pointer, with a ruler that adapts to the zoom |
 | Editor: waveforms | Works | Linear peaks of the first channel; quiet material is a thin band at the default track height |
 | Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
@@ -34,7 +34,9 @@ ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 | MIDI: regions | Works | Double-click an empty place in a MIDI track, or Track ▸ Add MIDI region at the playhead: up to four bars from the start of the bar. The boxes show the notes. The left edge can be dragged to an earlier bar: the notes stay where they are in time |
 | MIDI: piano roll | Works | Double-click a MIDI region, or Edit ▸ Open piano roll (Alt+Shift+P). Double-click adds a note (keep dragging for a longer one), click or Shift+click or a dragged frame selects, drag moves, the right edge resizes, Delete removes; arrow keys move by a semitone (Shift: an octave) or a grid step; a Velocity slider; snapping from bars to 1/32, triplets and off, with bar and beat lines from the tempo map. Alt+Z undoes. The keys at the left sound through the track. Not there yet: copy and paste, controllers, following the playhead |
 | MIDI: keyboards and synths | Works | With the Media Kit backend, every published Midi Kit producer and consumer is a MIDI port, also when it appears later. New MIDI tracks listen to the first keyboard. A looped-back track is recorded within one MIDI tick (0.26 ms) of where it was played. Tested with programs that publish endpoints, not with a real device; a device that comes back must be connected again |
-| Not started | — | Plugins and their windows, export |
+| Plugins | Works | In each mixer strip: Add plugin… (LV2 and LADSPA, with a search field), a lamp to bypass, double-click to open, drag to reorder, Delete to remove. A plugin's window has a control per parameter, file and text properties, presets (load, save, delete) and Bypass. Not yet: undo for these, automation, plugins' own windows, side chains, finding newly installed plugins without a restart |
+| Instruments | Works | Track ▸ Add MIDI track… offers the instruments. ACE Reasonable Synth sounds at once; ACE Fluid Synth needs a soundfont, chosen in its window (`pkgman install generaluser_gs` has one) |
+| Not started | — | Export, automation, plugins' own windows |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
 QEMU's pointer and keyboard): create a session, add two tracks, arm them, record

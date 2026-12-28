@@ -47,6 +47,10 @@
 #include "pbd/replace_all.h"
 #include "pbd/xml++.h"
 
+#ifdef __HAIKU__
+#include <FindDirectory.h>
+#endif
+
 #ifdef PLATFORM_WINDOWS
 #include <shlobj.h> // CSIDL_*
 #include "pbd/windows_special_dirs.h"
@@ -3802,6 +3806,27 @@ LV2World::load_bundled_plugins(bool verbose)
 			lilv_node_free(node);
 		}
 
+#ifdef __HAIKU__
+		/* lilv's default path has none of the folders packages use: LV2 bundles go in
+		 * add-ons/media/LV2 (Renku) or lib/lv2 (HaikuPorts), under ~/config and /boot/system */
+		if (!getenv ("LV2_PATH")) {
+			string lv2_path = Glib::get_home_dir () + "/.lv2";
+			for (auto const& [base, sub] : { std::make_pair (B_FIND_PATH_ADD_ONS_DIRECTORY, "media/LV2"),
+			                                 std::make_pair (B_FIND_PATH_LIB_DIRECTORY, "lv2") }) {
+				char** paths = NULL;
+				size_t n     = 0;
+				if (find_paths (base, sub, &paths, &n) == B_OK) {
+					for (size_t i = 0; i < n; ++i) {
+						lv2_path += string (":") + paths[i];
+					}
+					free (paths);
+				}
+			}
+			LilvNode* path = lilv_new_string (world, lv2_path.c_str ());
+			lilv_world_set_option (world, LILV_OPTION_LV2_PATH, path);
+			lilv_node_free (path);
+		}
+#endif
 		lilv_world_load_all(world);
 		_bundle_checked = true;
 	}
