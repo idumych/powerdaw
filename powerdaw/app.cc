@@ -22,6 +22,7 @@
 #include <iostream>
 
 #include <cstring>
+#include <syslog.h>
 
 #include <glibmm.h>
 
@@ -123,6 +124,7 @@ protected:
 			case Transmitter::Throw:   abort ();
 		}
 		std::cerr << str << std::endl;
+		syslog (LOG_WARNING, "PowerDAW: %s", str); // for powerdaw-diagnose: started from Tracker, stderr goes nowhere
 		if (chn == Transmitter::Fatal) {
 			::exit (9);
 		}

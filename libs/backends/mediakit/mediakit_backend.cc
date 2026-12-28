@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <syslog.h>
+
 #include <Application.h>
 #include <Entry.h>
 #include <MediaRoster.h>
@@ -311,9 +313,8 @@ MediaKitBackend::_start (bool)
 	}
 
 	connect_to_system ();
-	if (getenv ("ARDOUR_MEDIAKIT_DEBUG")) {
-		fprintf (stderr, "MediaKitBackend: node %d at %.0f Hz, %zu frames, %d in, %d out, %zu links to the system\n", (int) _media_node.node, _samplerate, _samples_per_period, _n_in, _n_out, _links.size ());
-	}
+	/* to the system log, for powerdaw-diagnose: started from Tracker, stderr goes nowhere */
+	syslog (LOG_INFO, "PowerDAW audio: started node %d at %.0f Hz, %zu frames, %d in, %d out, %zu links to the system", (int) _media_node.node, _samplerate, _samples_per_period, _n_in, _n_out, _links.size ());
 
 	_cycle_started = false;
 	_processed_samples = 0;
@@ -408,9 +409,7 @@ MediaKitBackend::stop ()
 	_running = false;
 	BMediaRoster* r = BMediaRoster::Roster ();
 	r->StopNode (_media_node, 0, true);
-	if (getenv ("ARDOUR_MEDIAKIT_DEBUG")) {
-		fprintf (stderr, "MediaKitBackend: %s\n", _node->stats ().c_str ());
-	}
+	syslog (LOG_INFO, "PowerDAW audio: stopped after %s", _node->stats ().c_str ());
 	snooze (2 * 1e6 * _samples_per_period / _samplerate); // let a cycle in progress finish
 
 	for (std::vector<Link>::const_iterator l = _links.begin (); l != _links.end (); ++l) {
