@@ -1,11 +1,10 @@
 -- Export test: ardour9-lua tools/renku/export.lua SESSION_FOLDER SNAPSHOT [backend]
 -- Exports the session range with the shipped presets to SESSION_FOLDER/export and
--- prints how much faster than real time each one was. Not Streaming: its four files share
--- an extension, which only the export windows' file name check sets up; nor mp3 (ffmpeg).
+-- prints how much faster than real time each one was. mp3 needs the package ffmpeg6_tools.
 io.stdout:setvbuf ("no") -- keep output when a run is killed
 local dir, snap = arg[1], arg[2]
 local backend_name = arg[3] or "Media Kit"
-assert (AudioEngine:set_backend (backend_name, "", ""), "no backend " .. backend_name)
+assert (AudioEngine:set_backend (backend_name, "ardour", ""), "no backend " .. backend_name)
 local s = load_session (dir, snap)
 assert (s, "cannot load " .. dir)
 
@@ -16,6 +15,8 @@ local presets = {
 	{ "ogg",       "a83019f9-858e-4b69-8cc2-8d0487003d14" },
 	{ "ogg+flac",  "1b66de13-b1e6-4636-88ff-78db4672a393" },
 	{ "cd+ogg+flac", "46a07add-07b8-449b-ba91-c7e705adb1c4" },
+	{ "mp3",       "568b42e6-4436-40d6-b2db-a26dd0029d0f" },
+	{ "streaming", "44c931f0-3989-4304-b16d-1984c7e00042" },
 }
 local range = s:locations ():session_range_location ()
 local secs = (range:_end ():samples () - range:start ():samples ()) / s:nominal_sample_rate ()
