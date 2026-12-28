@@ -34,6 +34,10 @@ RouteVector SortedRoutes (ARDOUR::Session*, bool with_master);
 /* Space starts and stops the transport, Home goes to the start: true if handled */
 bool TransportKey (ARDOUR::Session*, BMessage*);
 
+/* for the other windows: Command shortcuts (but Close and Quit) work as in the
+ * session window, whose menus have them: true if msg was one and was passed on */
+bool EditorShortcut (BMessage*);
+
 /* Shown when no session is open: new, open, and the recent sessions. */
 class StartWindow : public BWindow
 {
@@ -130,10 +134,13 @@ public:
 
 private:
 	void Rebuild ();
+	void UpdateScrollBar ();
 
 	ARDOUR::Session* _session;
 	BMessageRunner*  _runner;
 	BGroupLayout*    _strips;
+	BGroupLayout*    _master; // stays in view beside the scrolled strips
+	BScrollBar*      _hscroll;
 	std::vector<MixerStrip*> _strip_views;
 	RouteVector      _routes;
 };

@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "ardour/audioengine.h"
 #include "ardour/audioregion.h"
@@ -257,7 +258,7 @@ public:
 		: BView ("timeline", B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE)
 		, _session (session)
 		, _scroll (0)
-		, _playhead_x (-1)
+		, _playhead (0)
 	{
 		SetViewColor (B_TRANSPARENT_COLOR);
 		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
@@ -458,11 +459,11 @@ public:
 	/* redraw only the old and new playhead columns while rolling */
 	void MovePlayhead ()
 	{
-		float x = floorf (X (_session->audible_sample ()));
-		if (x != _playhead_x) {
-			if (_playhead_x >= 0) {
-				Invalidate (BRect (_playhead_x - 1, 0, _playhead_x + 1, Bounds ().bottom));
-			}
+		float old = floorf (X (_playhead));
+		_playhead = _session->audible_sample ();
+		float x   = floorf (X (_playhead));
+		if (x != old) {
+			Invalidate (BRect (old - 1, 0, old + 1, Bounds ().bottom));
 			Invalidate (BRect (x - 1, 0, x + 1, Bounds ().bottom));
 		}
 	}
@@ -557,9 +558,11 @@ public:
 		}
 
 		/* playhead */
-		_playhead_x = floorf (X (_session->audible_sample ()));
+		/* where MovePlayhead () put it, not where it is by now: a line drawn (or
+		 * clipped away) anywhere else would never be erased */
+		float playhead = floorf (X (_playhead));
 		SetHighColor (_session->actively_recording () ? (rgb_color) { 220, 40, 40, 255 } : (rgb_color) { 230, 60, 40, 255 });
-		StrokeLine (BPoint (_playhead_x, 0), BPoint (_playhead_x, b.bottom));
+		StrokeLine (BPoint (playhead, 0), BPoint (playhead, b.bottom));
 	}
 
 	/* one region in the row starting at y, shown as the current drag would leave it */
@@ -842,7 +845,7 @@ private:
 	LaneVector              _lanes;
 	std::shared_ptr<AutomationLane> _lane; // a point in it is being dragged
 	float                   _scroll;
-	float                   _playhead_x;
+	samplepos_t             _playhead; // as drawn
 	std::shared_ptr<Region> _selected;
 	std::shared_ptr<Track>  _selected_track;
 	DragKind                _drag      = DragNone;
@@ -1119,9 +1122,8 @@ EditorWindow::Pulse ()
 	} else if (_session->actively_recording () || _timeline->RegionSignature () != _region_signature) {
 		_region_signature = _timeline->RegionSignature ();
 		_timeline->Invalidate (); // regions grow while recording, or changed
-	} else {
-		_timeline->MovePlayhead ();
 	}
+	_timeline->MovePlayhead ();
 
 	if (_session->dirty () != _was_dirty) {
 		UpdateTitle ();
@@ -1154,6 +1156,28 @@ TransportKey (ARDOUR::Session* session, BMessage* msg)
 	if (bytes[0] == B_HOME) {
 		RunInApp ([session] { session->goto_start (); });
 		return true;
+	}
+	return false;
+}
+
+bool
+EditorShortcut (BMessage* msg)
+{
+	int32       mods  = 0;
+	const char* bytes = NULL;
+	if (msg->what != B_KEY_DOWN || msg->FindInt32 ("modifiers", &mods) != B_OK || !(mods & B_COMMAND_KEY)
+	    || msg->FindString ("bytes", &bytes) != B_OK || !bytes || strchr ("wWqQ", bytes[0])) {
+		return false; // every window has its own Close and Quit
+	}
+	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
+		EditorWindow* w = dynamic_cast<EditorWindow*> (be_app->WindowAt (i));
+		if (w) {
+			/* to its preferred handler and without this window's views: a BWindow
+			 * looks for shortcuts only in keys that went to its focus */
+			BMessage key (*msg);
+			key.RemoveName ("_token");
+			return BMessenger (NULL, w).SendMessage (&key) == B_OK;
+		}
 	}
 	return false;
 }

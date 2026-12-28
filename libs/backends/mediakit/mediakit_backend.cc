@@ -532,8 +532,9 @@ void*
 MediaKitBackend::get_buffer (PortEngine::PortHandle port_handle, pframes_t nframes)
 {
 	BackendPortPtr port = std::dynamic_pointer_cast<BackendPort> (port_handle);
+	/* not necessarily registered any more: silence_outputs () runs without the
+	 * process lock while another thread removes a track. The handle keeps it alive */
 	assert (port);
-	assert (valid_port (port));
 	return port->get_buffer (nframes);
 }
 

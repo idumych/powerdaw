@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <vector>
 
 #include "ardour/audioengine.h"
 #include "ardour/bundle.h"
@@ -465,6 +466,13 @@ public:
 		CenterOnScreen ();
 	}
 
+	void DispatchMessage (BMessage* msg, BHandler* handler) override
+	{
+		if (!EditorShortcut (msg)) {
+			BWindow::DispatchMessage (msg, handler);
+		}
+	}
+
 	Route* const route; // only compared
 };
 
@@ -551,9 +559,10 @@ private:
 
 	static void Show (BMenuField* field, std::shared_ptr<IO> io, bool input, bool enabled)
 	{
-		std::string label = Describe (Connected (io), input);
+		BString label (Describe (Connected (io), input).c_str ());
+		be_plain_font->TruncateString (&label, B_TRUNCATE_END, 90); // a long bus name would widen the strip
 		if (label != field->MenuItem ()->Label ()) {
-			field->MenuItem ()->SetLabel (label.c_str ());
+			field->MenuItem ()->SetLabel (label.String ());
 		}
 		if (enabled != field->IsEnabled ()) {
 			field->SetEnabled (enabled);
@@ -627,6 +636,68 @@ private:
 	BTextControl*        _name;
 };
 
+/* The audio thread reports new and dropped connections at the end of its cycles: wait
+ * until it has finished what it was reporting, and what was queued by now. */
+static void
+WaitForCycles ()
+{
+	AudioEngine* engine = AudioEngine::instance ();
+	samplecnt_t  seen   = engine->processed_samples ();
+	/* shortcut: gives up after 5 s, for an engine that says it runs and doesn't */
+	for (int i = 0, cycles = 0; i < 2500 && cycles < 3 && engine->running (); ++i) {
+		snooze (2000);
+		if (engine->processed_samples () != seen) {
+			seen = engine->processed_samples ();
+			++cycles;
+		}
+	}
+}
+
+/* On the app thread. Returns when the track's ports are gone: a new track may take
+ * its name, and can't have ports of the same names before that. */
+static void
+RemoveRoute (ARDOUR::Session& session, std::weak_ptr<Route> weak)
+{
+	AudioEngine* engine = AudioEngine::instance ();
+	RoutePtr     route  = weak.lock ();
+
+	std::vector<std::string> ports;
+	for (auto const& io : { route->input (), route->output () }) {
+		for (auto const& p : *io->ports ()) {
+			ports.push_back (engine->make_port_name_non_relative (p->name ()));
+		}
+	}
+	/* a bus being processed asks its sends for their track, which the removal clears */
+	std::vector<std::shared_ptr<Processor>> sends;
+	route->foreach_processor ([&sends] (std::weak_ptr<Processor> p) {
+		if (std::shared_ptr<InternalSend> send = std::dynamic_pointer_cast<InternalSend> (p.lock ())) {
+			sends.push_back (send);
+		}
+	});
+	for (auto& send : sends) {
+		route->remove_processor (send);
+	}
+	sends.clear ();
+	session.remove_route (route);
+
+	/* the audio thread must not be telling it about its connections when it's destroyed */
+	route->input ()->drop_connections ();
+	route->output ()->drop_connections ();
+	WaitForCycles ();
+	/* the auto-connect thread may have connected a new track after the removal */
+	route->input ()->disconnect ();
+	route->output ()->disconnect ();
+	WaitForCycles ();
+	route.reset ();
+	/* the windows let go of it at their next pulse, then the engine's auto-connect
+	 * thread deletes the ports; at most a second, in case something else holds it */
+	for (int i = 0; i < 200 && std::any_of (ports.begin (), ports.end (), [=] (std::string const& name) {
+			return bool (engine->port_engine ().get_port_by_name (name)); }); ++i) {
+		session.auto_connect_thread_wakeup ();
+		snooze (5000);
+	}
+}
+
 class RemoveAlert : public BAlert, public SessionWindow
 {
 public:
@@ -657,9 +728,11 @@ private:
 		status_t Invoke (BMessage*) override
 		{
 			if (Message ()->GetInt32 ("which", 0) == 1) {
-				WithRoute (_route, [] (RoutePtr r) {
-					if (!r->session ().actively_recording ()) {
-						r->session ().remove_route (r);
+				std::weak_ptr<Route> weak = _route;
+				RunInApp ([weak] {
+					ARDOUR::Session* session = App::Get ()->Session ();
+					if (session && !weak.expired () && !session->actively_recording ()) {
+						RemoveRoute (*session, weak);
 					}
 				});
 			}
@@ -793,7 +866,10 @@ private:
 BStringView*
 NewRouteName (std::shared_ptr<Route> r)
 {
-	return new RouteName (r);
+	RouteName* name = new RouteName (r);
+	name->SetTruncation (B_TRUNCATE_END);
+	name->SetExplicitMinSize (BSize (60, B_SIZE_UNSET));
+	return name;
 }
 
 /* ---- pan ------------------------------------------------------------------------ */

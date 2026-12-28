@@ -11,7 +11,9 @@
 #include <Button.h>
 #include <LayoutBuilder.h>
 #include <MessageRunner.h>
+#include <ScrollBar.h>
 #include <ScrollView.h>
+#include <SeparatorView.h>
 #include <SpaceLayoutItem.h>
 #include <Slider.h>
 #include <StringView.h>
@@ -257,7 +259,19 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 	BGroupView* strips = new BGroupView (B_HORIZONTAL, 0);
 	_strips = strips->GroupLayout ();
 	_strips->AddItem (BSpaceLayoutItem::CreateGlue ());
-	BLayoutBuilder::Group<> (this, B_VERTICAL, 0).Add (strips);
+	/* no wider than its content by itself: it scrolls when the window is narrower */
+	BScrollView* scroll = new BScrollView ("strips", strips, 0, true, false, B_NO_BORDER);
+	scroll->SetExplicitMinSize (BSize (170, B_SIZE_UNSET));
+	_hscroll = scroll->ScrollBar (B_HORIZONTAL);
+	BLayoutBuilder::Group<> (this, B_HORIZONTAL, 0)
+		.Add (scroll)
+		.Add (new BSeparatorView (B_VERTICAL))
+		.AddGroup (B_VERTICAL, 0)
+			.AddGroup (B_HORIZONTAL, 0)
+				.GetLayout (&_master)
+			.End ()
+			.AddStrut (B_H_SCROLL_BAR_HEIGHT)
+		.End ();
 
 	BRect saved;
 	if (App::Get ()->Settings ().FindRect ("mixer_frame", &saved) == B_OK) {
@@ -265,6 +279,10 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 		ResizeTo (saved.Width (), saved.Height ());
 	}
 	Rebuild ();
+	if (!saved.IsValid ()) { // the first time, wide enough for every strip
+		ResizeTo (_strips->MinSize ().width + _master->MinSize ().width, Bounds ().Height ());
+	}
+	MoveOnScreen (); // and never wider than the screen
 	BMessage pulse (kMsgMixPulse);
 	_runner = new BMessageRunner (BMessenger (this), &pulse, 50000); // 20 Hz
 }
@@ -286,11 +304,24 @@ MixerWindow::Rebuild ()
 	int32 index = 0;
 	for (auto const& r : _routes) {
 		MixerStrip* s = new MixerStrip (r, index, this);
-		/* the master strip goes after the glue, on the right */
-		_strips->AddView (r->is_master () ? _strips->CountItems () : index, s);
+		if (r->is_master ()) {
+			_master->AddView (s);
+		} else {
+			_strips->AddView (index, s); // before the glue
+		}
 		_strip_views.push_back (s);
 		++index;
 	}
+}
+
+void
+MixerWindow::UpdateScrollBar ()
+{
+	float width   = _strips->MinSize ().width;
+	float visible = _strips->Owner ()->Bounds ().Width ();
+	_hscroll->SetRange (0, std::max (0.f, width - visible));
+	_hscroll->SetProportion (width > 0 ? std::min (1.f, visible / width) : 1.f);
+	_hscroll->SetSteps (40, visible * 0.9);
 }
 
 void
@@ -301,6 +332,7 @@ MixerWindow::MessageReceived (BMessage* msg)
 			if (SortedRoutes (_session, true) != _routes) {
 				Rebuild ();
 			}
+			UpdateScrollBar ();
 			for (MixerStrip* s : _strip_views) {
 				s->Sync ();
 			}
@@ -357,7 +389,7 @@ MixerWindow::MessageReceived (BMessage* msg)
 void
 MixerWindow::DispatchMessage (BMessage* msg, BHandler* handler)
 {
-	if (TransportKey (_session, msg)) {
+	if (TransportKey (_session, msg) || EditorShortcut (msg)) {
 		return;
 	}
 	BWindow::DispatchMessage (msg, handler);

@@ -601,8 +601,15 @@ Graph::process_tasklist (RTTaskList const& rt)
 
 /* ****************************************************************************/
 
+/* Chains share the maps in their nodes. The constructor changes those in place, which
+ * would get lost if another thread replaced them with a copy at the same time: the
+ * butler deleting the previous chain, or the process thread building one, too.
+ */
+static PBD::Mutex chain_lock;
+
 GraphChain::GraphChain (GraphNodeList const& nodelist, GraphEdges const& edges)
 {
+	PBD::Mutex::Lock lm (chain_lock);
 	DEBUG_TRACE (DEBUG::Graph, string_compose ("GraphChain constructed in thread:%1\n", pthread_name ()));
 	/* This will become the number of nodes that do not feed any other node;
 	 * once we have processed this number of those nodes, we have finished.
@@ -663,6 +670,7 @@ GraphChain::GraphChain (GraphNodeList const& nodelist, GraphEdges const& edges)
 
 GraphChain::~GraphChain ()
 {
+	PBD::Mutex::Lock lm (chain_lock);
 	/* clear chain */
 	DEBUG_TRACE (DEBUG::Graph, string_compose ("~GraphChain destroyed in thread:%1\n", pthread_name ()));
 	for (auto const& ni : _nodes_rt) {
