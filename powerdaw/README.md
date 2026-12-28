@@ -29,6 +29,7 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 | Package | Works | `sh powerdaw/tools/build-hpkg.sh` on Renku x86_64 makes `powerdaw-0.1.0-1-x86_64.hpkg` (apps/PowerDAW, Deskbar entry, the `ardour9-*` tools; requires worked out from the binaries). Installed with `pkgman` on a clean Renku VM, it pulled in its 27 dependencies, recorded headless and from the app |
 | Trimming, moving between tracks | Works | Drag a region's edge to trim it (it stops at the end of the recorded audio), drag it up or down to another track of the same type; both undo |
 | Export | Works | File ▸ Export… (Alt+E): a name, a folder and one of Ardour's export presets (WAV, CD, FLAC, Ogg/Vorbis, Streaming, mp3); exports the whole session from the master bus with progress and Cancel, asks before it replaces files, and removes the files of a cancelled export. mp3 needs the `ffmpeg6_tools` package. On the Media Kit backend it runs as fast as the CPU allows (`tools/renku/export.lua` measures it) |
+| Media Kit backend: recording | Works | Recorded audio lands where it was heard: input goes in by its time stamps, and both latencies are reported to the engine; a source at another sample rate is resampled. Measured with `tools/renku/loopback.cc` and `record_loopback.lua`: 0 samples off, where it was 948 late (1,024-sample buffers at 48 kHz). Not tested with a real sound card's input: test machines have none |
 | Not started | — | Plugins and their windows, routing, MIDI editing |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with

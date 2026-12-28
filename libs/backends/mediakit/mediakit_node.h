@@ -10,7 +10,9 @@
 #ifndef __libbackend_mediakit_node_h__
 #define __libbackend_mediakit_node_h__
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,7 @@
 #include <MediaEventLooper.h>
 
 class BBufferGroup;
+namespace ArdourZita { class Resampler; }
 
 namespace ARDOUR {
 
@@ -40,13 +43,15 @@ public:
 	media_output output (int32_t i) const { return _outs[i].out; }
 	media_input  input (int32_t i) const { return _ins[i].in; }
 	uint32_t late_count () const { return _late; }
-	/* from the cycle: when it took longer than its period, go on from now instead of catching up */
-	void skip_lost_time () { _skip_lost_time = true; }
-	/* from the cycle: a CPU-bound batch (export) doesn't belong at a real-time priority */
-	void set_real_time (bool);
+	/* from the cycle: export runs batches of cycles, as many as the CPU allows. That
+	 * doesn't belong at a real-time priority, and lost time isn't caught up. */
+	void set_freewheel (bool);
 	std::string stats () const; // buffers sent / failed, peak level sent, for the log
 	bigtime_t processing_latency () const;
-	bigtime_t event_latency () const { return EventLatency (); }
+	/* in samples: a cycle's output is played this long after the cycle ran … */
+	int64_t playback_latency () const;
+	/* … and its input was captured this long before it */
+	int64_t capture_latency () const { return _capture_latency; }
 
 	/* BMediaNode */
 	BMediaAddOn* AddOn (int32* internal_id) const { return NULL; }
@@ -97,11 +102,20 @@ private:
 	};
 	struct In {
 		media_input in;
+		std::shared_ptr<ArdourZita::Resampler> resampler; // when the source has another rate
+		bool    anchored; // is a stream running, from ...
+		int64_t anchor;   // ... this position,
+		int64_t received; // with this many samples received (at its rate)
+		int64_t written;  // and written (at ours)
+		double  skew;     // correction for a source whose time stamps make no sense
 	};
 
 	media_format output_format (int channels) const;
 	Out* find_output (const media_source&);
 	void update_event_latency ();
+	void update_capture_latency ();
+	void reset_inputs ();
+	void store (int port, int64_t position, const float* data, int stride, size_t n);
 	void run_cycle (bigtime_t performance_time);
 	void send (Out&, bigtime_t performance_time);
 
@@ -114,7 +128,13 @@ private:
 	std::vector<Out> _outs;
 	std::vector<In>  _ins;
 
-	std::vector<std::vector<float> > _fifo;   // per input port, received but not yet processed
+	/* Positions are samples since _start_time, in performance time. */
+	std::vector<std::vector<float> > _ring;   // per input port, received but not yet processed, by position
+	int64_t _read;                            // position the next cycle's input starts at
+	std::atomic<int64_t> _capture_latency;
+	int     _late_inputs;                     // buffers in a row that came too late
+	std::vector<float> _received;             // one buffer, as float
+	std::vector<float> _resampled;
 	std::vector<std::vector<float> > _inbuf;  // one period per input port
 	std::vector<std::vector<float> > _outbuf; // one period per output port
 	std::vector<float*> _in_ptr;
@@ -123,7 +143,7 @@ private:
 	bool      _running;
 	bigtime_t _start_time;
 	int64_t   _frames;
-	bool      _skip_lost_time;
+	bool      _freewheel;
 	uint32_t  _late;
 	uint32_t  _sent;
 	uint32_t  _send_failed;

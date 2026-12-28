@@ -209,6 +209,7 @@ private:
 	int64_t _cycle_start_us;
 	samplecnt_t _processed_samples;
 	uint32_t _reported_late;
+	int64_t  _reported_latency[2]; // playback, capture
 
 	MediaKitNode* _node;
 	media_node    _media_node;

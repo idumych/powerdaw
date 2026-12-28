@@ -18,7 +18,7 @@ def build(bld):
     obj.includes = ['.']
     obj.name     = 'mediakit_audiobackend'
     obj.target   = 'mediakit_audiobackend'
-    obj.use      = 'libardour libpbd'
+    obj.use      = 'zita-resampler libardour libpbd'
     obj.uselib   = 'GLIBMM XML'
     obj.lib      = ['media', 'be']
     obj.install_path  = os.path.join(bld.env['LIBDIR'], 'backends')

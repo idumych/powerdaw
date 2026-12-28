@@ -238,6 +238,7 @@ MediaKitBackend::_start (bool)
 	_cycle_started = false;
 	_processed_samples = 0;
 	_reported_late = 0;
+	_reported_latency[0] = _reported_latency[1] = 0;
 	_running = true;
 
 	BTimeSource* clock = r->MakeTimeSourceFor (_media_node);
@@ -497,15 +498,15 @@ MediaKitBackend::get_latency_range (PortEngine::PortHandle port_handle, bool for
 	}
 	r = port->latency_range (for_playback);
 	if (port->is_physical () && port->is_terminal ()) {
-		/* our node's event latency: one period of processing plus what lies downstream */
-		const uint32_t node = _node ? (uint32_t) (_node->event_latency () * _samplerate / 1e6) : _samples_per_period;
 		if (port->is_input () && for_playback) {
-			r.min += node;
-			r.max += node;
+			const uint32_t l = _node ? _node->playback_latency () : _samples_per_period;
+			r.min += l;
+			r.max += l;
 		}
 		if (port->is_output () && !for_playback) {
-			r.min += _samples_per_period;
-			r.max += _samples_per_period;
+			const uint32_t l = _node ? _node->capture_latency () : _samples_per_period;
+			r.min += l;
+			r.max += l;
 		}
 	}
 	return r;
@@ -541,7 +542,7 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	if (_freewheeling != _freewheel) {
 		_freewheel = _freewheeling;
 		engine.freewheel_callback (_freewheel);
-		_node->set_real_time (!_freewheel);
+		_node->set_freewheel (_freewheel);
 	}
 
 	if (_freewheel) {
@@ -602,7 +603,6 @@ MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
 		memset (out[i], 0, n * sizeof (float));
 	}
 	/* a cycle can take longer than a period (it waits for the disk): that's no xrun here */
-	_node->skip_lost_time ();
 	_reported_late = _node->late_count ();
 	_dsp_load = 1.0f;
 	return true;
@@ -631,7 +631,14 @@ MediaKitBackend::port_changes ()
 	if (connections_changed) {
 		manager.graph_order_callback ();
 	}
-	if (connections_changed || ports_changed) {
+	/* the node's own latencies change when something is connected to it, in Cortex too */
+	const int64_t latency[2] = { _node->playback_latency (), _node->capture_latency () };
+	const bool latency_changed = latency[0] != _reported_latency[0] || latency[1] != _reported_latency[1];
+	if (latency_changed) {
+		_reported_latency[0] = latency[0];
+		_reported_latency[1] = latency[1];
+	}
+	if (connections_changed || ports_changed || latency_changed) {
 		update_system_port_latencies ();
 		engine.latency_callback (false);
 		engine.latency_callback (true);
