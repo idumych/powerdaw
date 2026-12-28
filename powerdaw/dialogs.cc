@@ -19,6 +19,8 @@
 
 #include <cstdlib>
 
+#include "ardour/audio_backend.h"
+#include "ardour/audioengine.h"
 #include "ardour/chan_count.h"
 #include "ardour/data_type.h"
 #include "ardour/route_group.h"
@@ -31,6 +33,7 @@ enum {
 	kMsgRecentInvoked  = 'Rinv',
 	kMsgCreate         = 'Dcrt',
 	kMsgAdd            = 'Dadd',
+	kMsgPickBackend    = 'Dbkn',
 };
 
 static void
@@ -42,6 +45,47 @@ DigitsOnly (BTextControl* control)
 			text->DisallowChar (c);
 		}
 	}
+}
+
+/* ---- settings ---------------------------------------------------------- */
+
+SettingsWindow::SettingsWindow ()
+	: BWindow (BRect (0, 0, 360, 120), "Settings", B_TITLED_WINDOW,
+	           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE)
+{
+	std::string current = App::Get ()->BackendName ();
+	BPopUpMenu* menu    = new BPopUpMenu ("backend");
+	for (AudioBackendInfo const* info : AudioEngine::instance ()->available_backends ()) {
+		BMessage* m = new BMessage (kMsgPickBackend);
+		m->AddString ("name", info->name);
+		BMenuItem* item = new BMenuItem (info->name, m);
+		item->SetMarked (current == info->name);
+		menu->AddItem (item);
+	}
+	BMenuField* backend = new BMenuField ("backend", "Audio backend:", menu);
+	BButton*    close   = new BButton ("close", "Close", new BMessage (B_QUIT_REQUESTED));
+	close->MakeDefault (true);
+
+	BLayoutBuilder::Group<> (this, B_VERTICAL)
+		.SetInsets (B_USE_WINDOW_INSETS)
+		.Add (backend)
+		.Add (new BStringView ("note", "A new backend is used from the next session you open."))
+		.AddGroup (B_HORIZONTAL)
+			.AddGlue ()
+			.Add (close)
+		.End ();
+	CenterOnScreen ();
+}
+
+void
+SettingsWindow::MessageReceived (BMessage* msg)
+{
+	if (msg->what == kMsgPickBackend) {
+		msg->what = kMsgSetBackend;
+		be_app->PostMessage (msg);
+		return;
+	}
+	BWindow::MessageReceived (msg);
 }
 
 /* ---- start window ----------------------------------------------------- */
@@ -72,10 +116,12 @@ StartWindow::StartWindow ()
 	_open_recent = new BButton ("open_recent", "Open", new BMessage (kMsgRecentInvoked));
 	_open_recent->SetEnabled (false);
 
-	BButton* create = new BButton ("new", "New session…", new BMessage (kMsgNewSession));
-	BButton* open   = new BButton ("open", "Open session…", new BMessage (kMsgOpenSession));
+	BButton* create   = new BButton ("new", "New session…", new BMessage (kMsgNewSession));
+	BButton* open     = new BButton ("open", "Open session…", new BMessage (kMsgOpenSession));
+	BButton* settings = new BButton ("settings", "Settings…", new BMessage (kMsgShowSettings));
 	create->SetTarget (be_app);
 	open->SetTarget (be_app);
+	settings->SetTarget (be_app);
 
 	BLayoutBuilder::Group<> (this, B_VERTICAL)
 		.SetInsets (B_USE_WINDOW_INSETS)
@@ -84,6 +130,7 @@ StartWindow::StartWindow ()
 		.AddGroup (B_HORIZONTAL)
 			.Add (create)
 			.Add (open)
+			.Add (settings)
 			.AddGlue ()
 			.Add (_open_recent)
 		.End ();

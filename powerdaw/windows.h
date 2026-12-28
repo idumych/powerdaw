@@ -73,6 +73,14 @@ private:
 };
 
 /* The session window: transport, track headers and the timeline. */
+/* File ▸ Settings…: the audio backend, used from the next session opened */
+class SettingsWindow : public BWindow
+{
+public:
+	SettingsWindow ();
+	void MessageReceived (BMessage*) override;
+};
+
 class EditorWindow : public BWindow
 {
 public:

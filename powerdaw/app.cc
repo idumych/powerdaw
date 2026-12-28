@@ -5,6 +5,7 @@
 #include "app.h"
 #include "windows.h"
 
+#include <AboutWindow.h>
 #include <Alert.h>
 #include <Directory.h>
 #include <Entry.h>
@@ -277,6 +278,41 @@ App::ReadyToRun ()
 	}
 }
 
+std::string
+App::BackendName ()
+{
+	const char* name = getenv ("ARDOUR_BACKEND");
+	if (name && *name) {
+		return name;
+	}
+	const char* chosen = NULL;
+	if (_settings.FindString ("backend", &chosen) == B_OK && chosen && *chosen) {
+		return chosen;
+	}
+	for (AudioBackendInfo const* info : AudioEngine::instance ()->available_backends ()) {
+		if (info->name == std::string ("Media Kit")) {
+			return info->name;
+		}
+	}
+	return "None (Dummy)";
+}
+
+void
+App::AboutRequested ()
+{
+	BAboutWindow* about = new BAboutWindow ("PowerDAW", kSignature);
+	about->SetVersion ("0.1.0 (Ardour " VERSIONSTRING ")");
+	about->AddDescription ("A digital audio workstation for Renku OS, built on Ardour's engine. "
+	                       "PowerDAW is not affiliated with or endorsed by the Ardour project.");
+	/* AddCopyright () would add "All Rights Reserved", which the GPL contradicts */
+	const char* copyright[] = { "© 2026 the PowerDAW authors", NULL };
+	about->AddText ("Copyright", copyright);
+	const char* ardour[] = { "Paul Davis, Robin Gareus and the Ardour developers (ardour.org)", NULL };
+	about->AddText ("Based on Ardour, by", ardour);
+	about->AddText ("Licence: GNU General Public License, version 2 or later.");
+	about->Show ();
+}
+
 bool
 App::StartEngine (uint32 rate)
 {
@@ -284,8 +320,7 @@ App::StartEngine (uint32 rate)
 
 	/* the backend is picked by name, so the Media Kit backend drops in:
 	 * ARDOUR_BACKEND="Media Kit" (default: the dummy backend) */
-	const char* name   = getenv ("ARDOUR_BACKEND");
-	std::string backend = name && *name ? name : "None (Dummy)";
+	std::string backend = BackendName ();
 	if (!engine->current_backend () || engine->current_backend_name () != backend) {
 		if (!engine->set_backend (backend, "ardour", "")) {
 			std::string text = "The audio backend \"" + backend + "\" isn't available.";
@@ -521,6 +556,30 @@ void
 App::MessageReceived (BMessage* msg)
 {
 	switch (msg->what) {
+		case kMsgShowSettings:
+			if (_settings_window.IsValid ()) {
+				BLooper* looper = NULL;
+				_settings_window.Target (&looper);
+				BWindow* w = dynamic_cast<BWindow*> (looper);
+				if (w && w->Lock ()) {
+					w->Activate ();
+					w->Unlock ();
+				}
+			} else {
+				SettingsWindow* w = new SettingsWindow ();
+				_settings_window  = BMessenger (w);
+				w->Show ();
+			}
+			break;
+		case kMsgSetBackend: {
+			const char* name = NULL;
+			if (msg->FindString ("name", &name) == B_OK) {
+				_settings.RemoveName ("backend");
+				_settings.AddString ("backend", name);
+				SaveSettings ();
+			}
+			break;
+		}
 		case kMsgRunSlot:
 			_loop.run (msg);
 			break;

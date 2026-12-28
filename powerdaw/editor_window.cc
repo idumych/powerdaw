@@ -597,6 +597,8 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
 	file->AddSeparatorItem ();
+	file->AddItem (Item ("Settings…", kMsgShowSettings, ',', 0, be_app));
+	file->AddSeparatorItem ();
 	file->AddItem (Item ("Quit", B_QUIT_REQUESTED, 'Q', 0, be_app));
 	bar->AddItem (file);
 
@@ -632,6 +634,10 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BMenu* window = new BMenu ("Window");
 	window->AddItem (Item ("Mixer", kMsgShowMixer, 'M', B_SHIFT_KEY, be_app));
 	bar->AddItem (window);
+
+	BMenu* help = new BMenu ("Help");
+	help->AddItem (Item ("About PowerDAW", B_ABOUT_REQUESTED, 0, 0, be_app));
+	bar->AddItem (help);
 
 	BButton* start = new BButton ("start", "Go to start", new BMessage (kMsgStart));
 	_play          = new BButton ("play", "Play", new BMessage (kMsgPlay));

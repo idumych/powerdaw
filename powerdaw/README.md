@@ -19,14 +19,14 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 
 | Area | State | Notes |
 |---|---|---|
-| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions and window frames kept in `~/config/settings/PowerDAW_settings` |
+| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions, window frames and the chosen backend kept in `~/config/settings/PowerDAW_settings`; File ▸ Settings… (also on the start window) picks the audio backend (Media Kit by default); Help ▸ About PowerDAW |
 | Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
 | Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet); headers and rows scroll together (scroll bar or wheel) under a fixed ruler |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; View ▸ Zoom in/out (Alt++, Alt+-) around the playhead, Alt+wheel around the pointer, with a ruler that adapts to the zoom |
 | Editor: waveforms | Works | Linear peaks of the first channel; quiet material is a thin band at the default track height |
 | Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
 | Editor: editing | Works | Click selects a region, drag moves it along its track, S splits at the playhead (the selected region, else all under it), Delete removes it; Edit ▸ Undo/Redo (Alt+Z, Alt+Shift+Z) |
-| Not started | — | Trimming and moving between tracks, plugins and their windows, routing, export, MIDI editing, About, Settings, a package |
+| Not started | — | Trimming and moving between tracks, plugins and their windows, routing, export, MIDI editing, a package |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
 QEMU's pointer and keyboard): create a session, add two tracks, arm them, record
@@ -42,7 +42,6 @@ reopen from the recent list and through the open panel. Screenshots are in
   track, Shift-Cmd+R arms recording, Shift-Cmd+L loops, Shift-Cmd+M opens the
   mixer.
 - Deviations:
-  - No About window and no Settings window yet.
   - Quit is at the bottom of File (the system apps' convention); there's no app menu.
   - The window title shows "*" for unsaved changes (Ardour's convention), not the
     system's.

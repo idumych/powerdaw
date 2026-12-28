@@ -32,6 +32,8 @@ enum {
 	kMsgSave           = 'Nsav',
 	kMsgCloseSession   = 'Ncls',
 	kMsgShowMixer      = 'Wmix',
+	kMsgShowSettings   = 'Wset',
+	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed
 	kMsgRoutesChanged  = 'Srts', // to windows: tracks added or removed
@@ -66,7 +68,11 @@ public:
 	void ArgvReceived (int32 argc, char** argv) override;
 	void RefsReceived (BMessage*) override;
 	void MessageReceived (BMessage*) override;
+	void AboutRequested () override;
 	bool QuitRequested () override;
+
+	/* ARDOUR_BACKEND, else the one chosen in Settings, else Media Kit, else the dummy */
+	std::string BackendName ();
 
 	ARDOUR::Session* Session () const { return _session; }
 	BeEventLoop*     EventLoop () { return &_loop; }
@@ -100,6 +106,7 @@ private:
 	StartWindow*  _start;
 	EditorWindow* _editor;
 	MixerWindow*  _mixer;
+	BMessenger    _settings_window;
 	BFilePanel*   _open_panel;
 	std::string   _argv_session;
 
