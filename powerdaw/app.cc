@@ -36,6 +36,7 @@
 #include "ardour/audio_backend.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_watch.h"
+#include "ardour/butler.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/plugin_manager.h"
 #include "ardour/session.h"
@@ -138,6 +139,18 @@ std::string
 SessionDisplayName (const std::string& folder)
 {
 	return PBD::basename_nosuffix (folder);
+}
+
+void
+StopTransport (ARDOUR::Session* session)
+{
+	if (session->transport_rolling ()) {
+		session->request_stop ();
+	}
+	/* the butler makes the regions, after the transport has stopped */
+	for (int i = 0; i < 500 && (!session->transport_stopped () || session->butler ()->transport_work_requested ()); ++i) {
+		Glib::usleep (10000);
+	}
 }
 
 static BPath
@@ -477,6 +490,7 @@ App::CloseSession (bool ask)
 	if (!CloseExport ()) {
 		return false;
 	}
+	StopTransport (_session); // before the question: a take it ends has to be saved too
 	if (ask && _session->dirty ()) {
 		std::string text = "Save changes to the session \"" + _session->name () + "\" before closing?";
 		BAlert* alert = new BAlert ("PowerDAW", text.c_str (), "Cancel", "Don't save", "Save",
@@ -509,9 +523,6 @@ App::CloseSession (bool ask)
 	SaveSettings ();
 
 	_session_connections.drop_connections ();
-	if (_session->transport_rolling ()) {
-		_session->request_stop ();
-	}
 	delete _session;
 	_session = NULL;
 	_session_folder.clear ();
