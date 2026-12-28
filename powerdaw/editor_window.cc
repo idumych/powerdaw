@@ -242,7 +242,7 @@ public:
 		: BView ("timeline", B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE)
 		, _session (session)
 		, _scroll (0)
-		, _playhead_x (-1)
+		, _playhead (0)
 	{
 		SetViewColor (B_TRANSPARENT_COLOR);
 		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
@@ -373,11 +373,11 @@ public:
 	/* redraw only the old and new playhead columns while rolling */
 	void MovePlayhead ()
 	{
-		float x = floorf (X (_session->audible_sample ()));
-		if (x != _playhead_x) {
-			if (_playhead_x >= 0) {
-				Invalidate (BRect (_playhead_x - 1, 0, _playhead_x + 1, Bounds ().bottom));
-			}
+		float old = floorf (X (_playhead));
+		_playhead = _session->audible_sample ();
+		float x   = floorf (X (_playhead));
+		if (x != old) {
+			Invalidate (BRect (old - 1, 0, old + 1, Bounds ().bottom));
 			Invalidate (BRect (x - 1, 0, x + 1, Bounds ().bottom));
 		}
 	}
@@ -468,9 +468,11 @@ public:
 		}
 
 		/* playhead */
-		_playhead_x = floorf (X (_session->audible_sample ()));
+		/* where MovePlayhead () put it, not where it is by now: a line drawn (or
+		 * clipped away) anywhere else would never be erased */
+		float playhead = floorf (X (_playhead));
 		SetHighColor (_session->actively_recording () ? (rgb_color) { 220, 40, 40, 255 } : (rgb_color) { 230, 60, 40, 255 });
-		StrokeLine (BPoint (_playhead_x, 0), BPoint (_playhead_x, b.bottom));
+		StrokeLine (BPoint (playhead, 0), BPoint (playhead, b.bottom));
 	}
 
 	/* one region in the row starting at y, shown as the current drag would leave it */
@@ -708,7 +710,7 @@ private:
 	ARDOUR::Session*        _session;
 	RouteVector             _routes;
 	float                   _scroll;
-	float                   _playhead_x;
+	samplepos_t             _playhead; // as drawn
 	std::shared_ptr<Region> _selected;
 	std::shared_ptr<Track>  _selected_track;
 	DragKind                _drag      = DragNone;
@@ -956,9 +958,8 @@ EditorWindow::Pulse ()
 	} else if (_session->actively_recording () || _timeline->RegionSignature () != _region_signature) {
 		_region_signature = _timeline->RegionSignature ();
 		_timeline->Invalidate (); // regions grow while recording, or changed
-	} else {
-		_timeline->MovePlayhead ();
 	}
+	_timeline->MovePlayhead ();
 
 	if (_session->dirty () != _was_dirty) {
 		UpdateTitle ();
