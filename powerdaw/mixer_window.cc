@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "plugins.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -100,6 +101,8 @@ public:
 		_name->SetAlignment (B_ALIGN_CENTER);
 		_name->SetExplicitMaxSize (BSize (110, B_SIZE_UNSET));
 
+		_processors = new ProcessorBox (route);
+
 		_pan = new BSlider ("pan", NULL, Msg (kMsgMixPan, index), 0, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
 		_pan->SetModificationMessage (Msg (kMsgMixPan, index));
 		_pan->SetLimitLabels ("L", "R");
@@ -123,6 +126,7 @@ public:
 		BLayoutBuilder::Group<> (this, B_VERTICAL, B_USE_SMALL_SPACING)
 			.SetInsets (B_USE_SMALL_SPACING)
 			.Add (_name)
+			.Add (_processors)
 			.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
 				.Add (_gain)
@@ -162,6 +166,7 @@ public:
 			db[i] = _route->peak_meter ()->meter_level (i, MeterPeak);
 		}
 		_meter->Set (n, db);
+		_processors->Sync ();
 
 		double gain = _route->gain_control ()->get_value ();
 		if (system_time () - _last_user > 500000) {
@@ -222,6 +227,7 @@ private:
 	BHandler*    _target;
 	bigtime_t    _last_user;
 	BStringView* _name;
+	ProcessorBox* _processors;
 	BSlider*     _pan;
 	BSlider*     _gain;
 	MeterView*   _meter;

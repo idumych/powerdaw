@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "plugins.h"
 #include "windows.h"
 
 #include <AboutWindow.h>
@@ -345,8 +346,10 @@ App::StartEngine (uint32 rate)
 	}
 	static bool plugins_listed = false;
 	if (!plugins_listed) {
-		/* a GUI lists plugins itself once the engine runs; from the cache only:
-		 * shortcut: no plugin scan yet, add a Settings ▸ Plugins scan button */
+		/* a GUI lists plugins itself once the engine runs. This looks through all LV2 and
+		 * LADSPA folders; only VST has a cache.
+		 * shortcut: a plugin installed meanwhile shows up after a restart, add a rescan
+		 * (lilv's world has to be loaded again) if that annoys people */
 		PluginManager::instance ().refresh (true);
 		plugins_listed = true;
 	}
@@ -479,6 +482,7 @@ App::CloseSession (bool ask)
 		}
 	}
 	/* the windows read the session: close them before it goes, keeping their frames */
+	ClosePluginWindows ();
 	if (_mixer && _mixer->Lock ()) {
 		_settings.RemoveName ("mixer_frame");
 		_settings.AddRect ("mixer_frame", _mixer->Frame ());

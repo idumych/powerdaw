@@ -10,6 +10,8 @@ sources = [
         'dialogs.cc',
         'editor_window.cc',
         'mixer_window.cc',
+        'plugin_windows.cc',
+        'processor_box.cc',
 ]
 
 def options(opt):
@@ -26,19 +28,21 @@ def build(bld):
     obj.cxxflags     = [ '-fvisibility=default' ]
     obj.source       = sources
     obj.target       = 'PowerDAW'
-    obj.includes     = ['.', '../libs']
+    obj.includes     = ['.', '../libs', '/boot/system/develop/headers/private/interface'] # ColumnListView.h
     obj.use          = [ 'libpbd', 'libardour', 'libardour_cp', 'libtemporal', 'libmidipp' ]
     obj.defines      = [
         'VERSIONSTRING="' + bld.env['VERSION'] + '"',
         'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',
         'POWERDAW_DATADIR="' + os.path.normpath(bld.env['DATADIR']) + '"',
         'POWERDAW_CONFDIR="' + os.path.normpath(bld.env['CONFDIR']) + '"',
+        'PACKAGE="ardour' + bld.env['MAJOR'] + '"', # value_as_string.h prints "on" and "off" in libardour's words
         'POWERDAW_DLLDIR="' + os.path.normpath(bld.env['DLLDIR']) + '"',
         ]
     obj.uselib       = 'UUID FLAC GLIBMM GIOMM GTHREAD OGG CURL XML'
     obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
     if bld.is_defined('HAVE_USB'):
         obj.uselib  += ' USB'
+    obj.lib          = ['columnlistview'] # static, so after the objects
     # find libardour & co next to the binary, so Tracker and Deskbar can start it
     obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation', '-Wl,-rpath,$ORIGIN' ]
     obj.install_path = os.path.join(bld.env['LIBDIR'])

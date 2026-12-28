@@ -3,6 +3,7 @@
  * the small dialogs. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "plugins.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -23,6 +24,7 @@
 #include "ardour/audioengine.h"
 #include "ardour/chan_count.h"
 #include "ardour/data_type.h"
+#include "ardour/plugin.h"
 #include "ardour/route_group.h"
 #include "ardour/session.h"
 
@@ -269,6 +271,7 @@ AddTrackWindow::AddTrackWindow (BWindow* parent, ARDOUR::Session* session, bool 
 	, _session (session)
 	, _midi (midi)
 	, _channels (NULL)
+	, _instrument (NULL)
 {
 	SetFeel (B_MODAL_SUBSET_WINDOW_FEEL);
 	AddToSubset (parent);
@@ -304,6 +307,10 @@ AddTrackWindow::AddTrackWindow (BWindow* parent, ARDOUR::Session* session, bool 
 		_channels = new BMenuField ("channels", "Input:", menu);
 		grid->AddItem (_channels->CreateLabelLayoutItem (), 0, 2);
 		grid->AddItem (_channels->CreateMenuBarLayoutItem (), 1, 2);
+	} else {
+		_instrument = new BMenuField ("instrument", "Instrument:", InstrumentMenu ());
+		grid->AddItem (_instrument->CreateLabelLayoutItem (), 0, 2);
+		grid->AddItem (_instrument->CreateMenuBarLayoutItem (), 1, 2);
 	}
 
 	_name->MakeFocus (true);
@@ -325,11 +332,14 @@ AddTrackWindow::MessageReceived (BMessage* msg)
 			int         inputs  = (_channels && _channels->Menu ()->IndexOf (_channels->Menu ()->FindMarked ()) == 1) ? 2 : 1;
 			Session*    session = _session;
 			if (_midi) {
-				/* shortcut: no instrument plugin picker yet, the track gets none
-				 * (MIDI out only); add one when plugin hosting is in */
+				int32         chosen = _instrument->Menu ()->FindMarked ()->Message ()->GetInt32 ("index", -1);
+				PluginInfoPtr instrument; // none: MIDI out only
+				if (chosen >= 0) {
+					instrument = KnownPlugins (true)[chosen];
+				}
 				RunInApp ([=] {
 					session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true,
-					                         std::shared_ptr<PluginInfo> (), NULL, std::shared_ptr<RouteGroup> (),
+					                         instrument, NULL, std::shared_ptr<RouteGroup> (),
 					                         count, name, PresentationInfo::max_order, Normal, true);
 				});
 			} else {

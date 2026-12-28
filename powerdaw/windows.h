@@ -70,6 +70,7 @@ private:
 	BTextControl*    _name;
 	BTextControl*    _count;
 	BMenuField*      _channels;
+	BMenuField*      _instrument;
 };
 
 /* The session window: transport, track headers and the timeline. */
