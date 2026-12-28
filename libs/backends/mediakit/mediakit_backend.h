@@ -27,6 +27,7 @@
 namespace ARDOUR {
 
 class MediaKitBackend;
+class MediaKitMidi;
 class MediaKitNode;
 
 class MediaKitAudioPort : public BackendPort
@@ -44,8 +45,7 @@ private:
 	Sample _buffer[8192];
 };
 
-/* MIDI ports carry Ardour's internal MIDI (MTC, clock, ...) between its own ports.
- * shortcut: no hardware MIDI yet, add Midi Kit 2 (BMidiLocalProducer/Consumer) system ports next */
+/* the engine's own MIDI ports, and those that MediaKitMidi connects to the Midi Kit */
 struct MediaKitMidiEvent : public BackendMIDIEvent {
 	MediaKitMidiEvent (pframes_t t, const uint8_t* d, size_t n) : _timestamp (t), _data (d, d + n) {}
 	size_t size () const { return _data.size (); }
@@ -109,10 +109,10 @@ public:
 	std::string control_app_name () const { return "Cortex"; }
 	void launch_control_app ();
 
-	/* MIDI (see MediaKitMidiPort) */
-	std::vector<std::string> enumerate_midi_options () const { return std::vector<std::string> (1, "None"); }
+	/* MIDI: every published endpoint, always (see MediaKitMidi) */
+	std::vector<std::string> enumerate_midi_options () const { return std::vector<std::string> (1, "Midi Kit"); }
 	int set_midi_option (const std::string&) { return 0; }
-	std::string midi_option () const { return "None"; }
+	std::string midi_option () const { return "Midi Kit"; }
 	std::vector<DeviceStatus> enumerate_midi_devices () const { return std::vector<DeviceStatus> (); }
 	int set_midi_device_enabled (std::string const, bool) { return 0; }
 	bool midi_device_enabled (std::string const) const { return false; }
@@ -190,6 +190,7 @@ private:
 	int  register_system_ports ();
 	BackendPort* port_factory (std::string const& name, ARDOUR::DataType type, ARDOUR::PortFlags);
 	int  connect_to_system ();
+	void close_midi ();
 	float system_rate () const;
 
 	std::string _device;
@@ -208,6 +209,8 @@ private:
 	samplecnt_t _processed_samples;
 	uint32_t _reported_late;
 
+	friend class MediaKitMidi; // adds and removes its ports
+	MediaKitMidi* _midi;
 	MediaKitNode* _node;
 	media_node    _media_node;
 	struct Link {

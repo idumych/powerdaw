@@ -18,6 +18,7 @@
 #include <TimeSource.h>
 
 #include "mediakit_backend.h"
+#include "mediakit_midi.h"
 #include "mediakit_node.h"
 
 #include "pbd/compose.h"
@@ -63,6 +64,7 @@ MediaKitBackend::MediaKitBackend (AudioEngine& e, AudioBackendInfo& info)
 	, _cycle_start_us (0)
 	, _processed_samples (0)
 	, _reported_late (0)
+	, _midi (NULL)
 	, _node (NULL)
 	, _node_thread (-1)
 {
@@ -196,6 +198,8 @@ MediaKitBackend::_start (bool)
 		PBD::error << _("MediaKitBackend: failed to register system ports.") << endmsg;
 		return PortRegistrationError;
 	}
+	close_midi (); // of a start that failed
+	_midi = new MediaKitMidi (*this);
 
 	engine.sample_rate_change (_samplerate);
 	engine.buffer_size_change (_samples_per_period);
@@ -313,6 +317,7 @@ MediaKitBackend::stop ()
 {
 	if (!_node) {
 		_running = false;
+		close_midi ();
 		return 0;
 	}
 	_running = false;
@@ -332,8 +337,18 @@ MediaKitBackend::stop ()
 	_node->Release ();
 	_node = NULL;
 	_node_thread = -1;
+	close_midi ();
 	unregister_ports ();
 	return 0;
+}
+
+void
+MediaKitBackend::close_midi ()
+{
+	if (_midi) {
+		_midi->close ();
+		_midi = NULL;
+	}
 }
 
 int
@@ -548,9 +563,11 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 		memcpy (std::dynamic_pointer_cast<MediaKitAudioPort> (_system_inputs[i])->buffer (), in[i], n * sizeof (float));
 	}
 
+	_midi->read_inputs (t0, _samplerate, n, _freewheel);
 	if (engine.process_callback (n)) {
 		return false;
 	}
+	_midi->write_outputs (_node->event_latency (), _samplerate, n, _freewheel);
 	_processed_samples += n;
 
 	for (size_t i = 0; i < (size_t) n_channels; ++i) {

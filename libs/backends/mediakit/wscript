@@ -13,6 +13,7 @@ def build(bld):
     obj = bld(features = 'cxx cxxshlib')
     obj.source = [
             'mediakit_backend.cc',
+            'mediakit_midi.cc',
             'mediakit_node.cc',
             ]
     obj.includes = ['.']
@@ -20,7 +21,7 @@ def build(bld):
     obj.target   = 'mediakit_audiobackend'
     obj.use      = 'libardour libpbd'
     obj.uselib   = 'GLIBMM XML'
-    obj.lib      = ['media', 'be']
+    obj.lib      = ['media', 'midi2', 'be']
     obj.install_path  = os.path.join(bld.env['LIBDIR'], 'backends')
     obj.defines = ['PACKAGE="' + I18N_PACKAGE + '"',
                    'ARDOURBACKEND_DLL_EXPORTS'
