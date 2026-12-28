@@ -383,11 +383,6 @@ public:
 		if (!ar || !visible.IsValid () || visible.Width () < 1) {
 			return;
 		}
-		/* draw only once the peak file exists (libardour writes it after capture) */
-		std::shared_ptr<FileSource> fs = std::dynamic_pointer_cast<FileSource> (ar->audio_source (0));
-		if (!fs || !Glib::file_test (_session->construct_peak_filepath (fs->path (), true), Glib::FILE_TEST_EXISTS)) {
-			return;
-		}
 		double spp     = _session->nominal_sample_rate () / kPixelsPerSec;
 		int    npeaks  = (int)visible.Width () + 1;
 		std::vector<PeakData> peaks (npeaks);

@@ -21,7 +21,7 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 | Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
 | Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet) |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; fixed zoom |
-| Editor: waveforms | Code in, not seen | Drawn from Ardour's peak files, but no peak files are written on Renku yet, so regions show without waveforms |
+| Editor: waveforms | Works | Linear peaks of the first channel; quiet material is a thin band at the default track height |
 | Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
 | Not started | — | Editing (select, move, trim, split, undo), plugins and their windows, routing, export, MIDI editing, zoom, vertical scrolling, About, Settings, a package |
 

@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <iostream>
 
+#include <cstring>
+
 #include <glibmm.h>
 
 #include "pbd/basename.h"
@@ -26,6 +28,7 @@
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
 #include "ardour/audio_backend.h"
+#include "ardour/audiofilesource.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/plugin_manager.h"
 #include "ardour/session.h"
@@ -260,6 +263,9 @@ App::ReadyToRun ()
 	log_receiver.listen_to (PBD::fatal);
 
 	AudioEngine::create ();
+	/* peak files (waveforms) are only written when the front end asks, as the GTK one does */
+	AudioFileSource::set_build_peakfiles (true);
+	AudioFileSource::set_build_missing_peakfiles (true);
 
 	if (!_argv_session.empty ()) {
 		OpenSession (_argv_session);
@@ -321,6 +327,19 @@ App::OpenSession (const std::string& folder)
 	std::string state = Session::get_snapshot_from_instant (folder);
 	if (state.empty ()) {
 		state = PBD::basename_nosuffix (folder);
+		/* the snapshot needn't be named after its folder: take the only one there */
+		if (!Glib::file_test (Glib::build_filename (folder, state + statefile_suffix), Glib::FILE_TEST_EXISTS)) {
+			std::vector<std::string> found;
+			Glib::Dir dir (folder);
+			for (auto const& n : dir) {
+				if (n.size () > strlen (statefile_suffix) && n.compare (n.size () - strlen (statefile_suffix), std::string::npos, statefile_suffix) == 0) {
+					found.push_back (n.substr (0, n.size () - strlen (statefile_suffix)));
+				}
+			}
+			if (found.size () == 1) {
+				state = found.front ();
+			}
+		}
 	}
 	std::string file = Glib::build_filename (folder, state + statefile_suffix);
 	float        rate;
