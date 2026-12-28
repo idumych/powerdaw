@@ -534,7 +534,14 @@ PortManager::get_port_by_name (const string& portname)
 		 * we don't know about it. check for this (the check is quick
 		 * and cheap), and if so, rename the port (which will alter
 		 * the port map as a side effect).
+		 *
+		 * Only JACK lets others do that. Elsewhere a difference means that
+		 * another thread is in the middle of Port::set_name (), and doing it
+		 * here too would leave the old name in the port map.
 		 */
+		if (_backend->name () != X_("JACK")) {
+			return x->second;
+		}
 		const std::string check = make_port_name_relative (_backend->get_port_name (x->second->port_handle ()));
 		if (check != rel) {
 			x->second->set_name (check);
