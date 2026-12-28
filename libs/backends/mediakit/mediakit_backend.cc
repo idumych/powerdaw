@@ -242,6 +242,7 @@ MediaKitBackend::_start (bool)
 	_cycle_started = false;
 	_processed_samples = 0;
 	_reported_late = 0;
+	_reported_latency[0] = _reported_latency[1] = 0;
 	_running = true;
 
 	BTimeSource* clock = r->MakeTimeSourceFor (_media_node);
@@ -354,8 +355,7 @@ MediaKitBackend::close_midi ()
 int
 MediaKitBackend::freewheel (bool onoff)
 {
-	/* shortcut: freewheeling (export) runs at real-time speed, paced by the node; run extra cycles per event to export faster */
-	_freewheeling = onoff;
+	_freewheeling = onoff; // cycle () picks it up, in the node's thread
 	return 0;
 }
 
@@ -513,15 +513,16 @@ MediaKitBackend::get_latency_range (PortEngine::PortHandle port_handle, bool for
 	}
 	r = port->latency_range (for_playback);
 	if (port->is_physical () && port->is_terminal ()) {
-		/* our node's event latency: one period of processing plus what lies downstream */
-		const uint32_t node = _node ? (uint32_t) (_node->event_latency () * _samplerate / 1e6) : _samples_per_period;
 		if (port->is_input () && for_playback) {
-			r.min += node;
-			r.max += node;
+			const uint32_t l = _node ? _node->playback_latency () : _samples_per_period;
+			r.min += l;
+			r.max += l;
 		}
 		if (port->is_output () && !for_playback) {
-			r.min += _samples_per_period;
-			r.max += _samples_per_period;
+			/* a cycle gets the MIDI events of the period before it, whatever the audio inputs do */
+			const uint32_t l = _node && port->type () == DataType::AUDIO ? _node->capture_latency () : _samples_per_period;
+			r.min += l;
+			r.max += l;
 		}
 	}
 	return r;
@@ -557,6 +558,11 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	if (_freewheeling != _freewheel) {
 		_freewheel = _freewheeling;
 		engine.freewheel_callback (_freewheel);
+		_node->set_freewheel (_freewheel);
+	}
+
+	if (_freewheel) {
+		return freewheel_cycles (out, n, t0);
 	}
 
 	for (size_t i = 0; i < _system_inputs.size () && i < (size_t) n_channels; ++i) {
@@ -567,7 +573,7 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	if (engine.process_callback (n)) {
 		return false;
 	}
-	_midi->write_outputs (_node->event_latency (), _samplerate, n, _freewheel);
+	_midi->write_outputs ((bigtime_t) (1e6 * _node->playback_latency () / _samplerate), _samplerate, n, _freewheel);
 	_processed_samples += n;
 
 	for (size_t i = 0; i < (size_t) n_channels; ++i) {
@@ -584,15 +590,47 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 		engine.Xrun ();
 	}
 
-	if (!_freewheel) {
-		_dsp_load_calc.set_max_time (_samplerate, n);
-		_dsp_load_calc.set_start_timestamp_us (t0);
-		_dsp_load_calc.set_stop_timestamp_us (system_time ());
-		_dsp_load = _dsp_load_calc.get_dsp_load_unbound ();
-	} else {
-		_dsp_load = 1.0f;
-	}
+	_dsp_load_calc.set_max_time (_samplerate, n);
+	_dsp_load_calc.set_start_timestamp_us (t0);
+	_dsp_load_calc.set_stop_timestamp_us (system_time ());
+	_dsp_load = _dsp_load_calc.get_dsp_load_unbound ();
 
+	port_changes ();
+	return true;
+}
+
+/* Export: run engine cycles for one period of real time, then return to the node,
+ * which sends silence and serves its messages before the next batch. */
+bool
+MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
+{
+	const int64_t until = t0 + (int64_t) (1e6 * n / _samplerate);
+	for (size_t i = 0; i < _system_inputs.size (); ++i) {
+		memset (std::dynamic_pointer_cast<MediaKitAudioPort> (_system_inputs[i])->buffer (), 0, n * sizeof (float));
+	}
+	do {
+		_cycle_start_us = system_time ();
+		_midi->read_inputs (_cycle_start_us, _samplerate, n, true); // clears the input ports
+		if (engine.process_callback (n)) {
+			return false;
+		}
+		_processed_samples += n;
+		port_changes ();
+	} while (_running && _freewheeling && system_time () < until);
+
+	for (size_t i = 0; i < (size_t) n_channels; ++i) {
+		memset (out[i], 0, n * sizeof (float));
+	}
+	/* a cycle can take longer than a period (it waits for the disk): that's no xrun here */
+	_reported_late = _node->late_count ();
+	_dsp_load = 1.0f;
+	return true;
+}
+
+/* in the node's thread, after a cycle */
+void
+MediaKitBackend::port_changes ()
+{
 	bool connections_changed = false;
 	bool ports_changed = false;
 	if (!pthread_mutex_trylock (&_port_callback_mutex)) {
@@ -612,12 +650,18 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	if (connections_changed) {
 		manager.graph_order_callback ();
 	}
-	if (connections_changed || ports_changed) {
+	/* the node's own latencies change when something is connected to it, in Cortex too */
+	const int64_t latency[2] = { _node->playback_latency (), _node->capture_latency () };
+	const bool latency_changed = latency[0] != _reported_latency[0] || latency[1] != _reported_latency[1];
+	if (latency_changed) {
+		_reported_latency[0] = latency[0];
+		_reported_latency[1] = latency[1];
+	}
+	if (connections_changed || ports_changed || latency_changed) {
 		update_system_port_latencies ();
 		engine.latency_callback (false);
 		engine.latency_callback (true);
 	}
-	return true;
 }
 
 /* ---- port ---- */

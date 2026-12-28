@@ -33,6 +33,7 @@ enum {
 	kMsgCloseSession   = 'Ncls',
 	kMsgShowMixer      = 'Wmix',
 	kMsgShowSettings   = 'Wset',
+	kMsgShowExport     = 'Wexp',
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed

@@ -18,11 +18,25 @@
 #include <scheduler.h>
 #include <TimeSource.h>
 
+#include "zita-resampler/resampler.h"
+
 #include "mediakit_node.h"
 
 using namespace ARDOUR;
 
 static const int32 n_group_buffers = 4;
+static const double max_jitter = 0.005; // seconds a stream's time stamps may wander before it counts as a new one
+
+/* the resampler for a source at that rate; NULL if there is none for the ratio */
+static std::shared_ptr<ArdourZita::Resampler>
+make_resampler (float in_rate, float out_rate, int channels)
+{
+	std::shared_ptr<ArdourZita::Resampler> r (new ArdourZita::Resampler);
+	if (r->setup ((unsigned) in_rate, (unsigned) out_rate, channels, 32) != 0) {
+		r.reset ();
+	}
+	return r;
+}
 
 MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, size_t period, Cycle cycle)
 	: BMediaNode (name)
@@ -34,17 +48,25 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 	, _cycle (cycle)
 	, _n_in (n_in)
 	, _n_out (n_out)
-	, _fifo (n_in)
+	, _read (0)
+	, _capture_latency (period)
+	, _late_inputs (0)
 	, _inbuf (n_in, std::vector<float> (period, 0.f))
 	, _outbuf (n_out, std::vector<float> (period, 0.f))
 	, _running (false)
 	, _start_time (0)
 	, _frames (0)
+	, _freewheel (false)
 	, _late (0)
 	, _sent (0)
 	, _send_failed (0)
 	, _peak (0)
 {
+	size_t ring = 1; // 2 s or more, a power of two
+	while (ring < 2 * rate) {
+		ring *= 2;
+	}
+	_ring.assign (n_in, std::vector<float> (ring, 0.f));
 	for (int i = 0; i < n_in; ++i) {
 		_in_ptr.push_back (&_inbuf[i][0]);
 		In in;
@@ -54,6 +76,9 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 		in.in.source = media_source::null;
 		in.in.format = output_format (0); // any channel count
 		snprintf (in.in.name, sizeof (in.in.name), "in %d", i + 1);
+		in.anchored = false;
+		in.anchor = in.received = in.written = 0;
+		in.skew = 0;
 		_ins.push_back (in);
 	}
 	for (int i = 0; i <= n_out; ++i) { // the last one is the stereo pair
@@ -109,9 +134,9 @@ MediaKitNode::output_format (int channels) const
 std::string
 MediaKitNode::stats () const
 {
-	char s[160];
-	snprintf (s, sizeof (s), "%u cycles, %u buffers sent, %u failed, %u late, peak %.3f, event latency %lld us",
-	          (unsigned) (_frames / _period), _sent, _send_failed, _late, _peak, (long long) EventLatency ());
+	char s[200];
+	snprintf (s, sizeof (s), "%u cycles, %u buffers sent, %u failed, %u late, peak %.3f, event latency %lld us, capture latency %lld samples",
+	          (unsigned) (_frames / _period), _sent, _send_failed, _late, _peak, (long long) EventLatency (), (long long) capture_latency ());
 	return s;
 }
 
@@ -133,6 +158,40 @@ MediaKitNode::update_event_latency ()
 	SetEventLatency (downstream + processing_latency ());
 }
 
+int64_t
+MediaKitNode::playback_latency () const
+{
+	return llrint (EventLatency () * _rate / 1e6);
+}
+
+/* A sample arrives when its buffer is full, and the cycle that wants it needs a whole
+ * period: so the largest input buffer, a period, and some time to get it here. */
+void
+MediaKitNode::update_capture_latency ()
+{
+	double buffer = 0;
+	for (std::vector<In>::const_iterator i = _ins.begin (); i != _ins.end (); ++i) {
+		if (i->in.source != media_source::null) {
+			const media_raw_audio_format& a = i->in.format.u.raw_audio;
+			buffer = std::max (buffer, a.buffer_size / ((a.format & 0xf) * std::max ((int) a.channel_count, 1)) * (double) _rate / a.frame_rate);
+		}
+	}
+	_capture_latency = buffer > 0 ? (int64_t) (buffer + _period + max_jitter * _rate) : (int64_t) _period;
+	_late_inputs = 0;
+}
+
+/* forget what was received: positions start anew */
+void
+MediaKitNode::reset_inputs ()
+{
+	for (int i = 0; i < _n_in; ++i) {
+		std::fill (_ring[i].begin (), _ring[i].end (), 0.f);
+		_ins[i].anchored = false;
+	}
+	_read = _frames - playback_latency () - _capture_latency;
+	_late_inputs = 0;
+}
+
 MediaKitNode::Out*
 MediaKitNode::find_output (const media_source& s)
 {
@@ -150,6 +209,14 @@ MediaKitNode::NodeRegistered ()
 	SetPriority (suggest_thread_priority (B_AUDIO_PLAYBACK));
 	SetEventLatency (processing_latency ());
 	Run ();
+}
+
+void
+MediaKitNode::set_freewheel (bool yn)
+{
+	_freewheel = yn;
+	SetPriority (yn ? B_NORMAL_PRIORITY : suggest_thread_priority (B_AUDIO_PLAYBACK));
+	reset_inputs ();
 }
 
 status_t
@@ -173,6 +240,7 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 			_running = true;
 			_frames = 0;
 			_start_time = event->event_time;
+			reset_inputs ();
 			media_timed_event cycle (_start_time, BTimedEventQueue::B_HANDLE_BUFFER);
 			EventQueue ()->AddEvent (cycle);
 		}
@@ -191,6 +259,10 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 		run_cycle (event->event_time);
 		if (_running) {
 			_frames += _period;
+			if (_freewheel) {
+				const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
+				_start_time += std::max ((bigtime_t) 0, behind);
+			}
 			media_timed_event next (_start_time + (bigtime_t) (1e6 * _frames / _rate), BTimedEventQueue::B_HANDLE_BUFFER);
 			EventQueue ()->AddEvent (next);
 		}
@@ -203,13 +275,21 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 void
 MediaKitNode::run_cycle (bigtime_t when)
 {
+	/* The input that belongs to this cycle, by the time it was captured at: the engine
+	 * moves recordings back by both latencies, onto what was heard at that time. */
+	const int64_t from = _frames - playback_latency () - _capture_latency;
+	const size_t  mask = _n_in > 0 ? _ring[0].size () - 1 : 0;
 	for (int i = 0; i < _n_in; ++i) {
-		std::vector<float>& q = _fifo[i];
-		size_t n = std::min (q.size (), _period);
-		std::copy (q.begin (), q.begin () + n, _inbuf[i].begin ());
-		std::fill (_inbuf[i].begin () + n, _inbuf[i].end (), 0.f);
-		q.erase (q.begin (), q.begin () + n);
+		std::vector<float>& q = _ring[i];
+		for (int64_t p = std::max (_read, from - (int64_t) mask); p < from; ++p) {
+			q[p & mask] = 0.f; // skipped, when a latency got smaller
+		}
+		for (size_t s = 0; s < _period; ++s) {
+			_inbuf[i][s] = q[(from + s) & mask];
+			q[(from + s) & mask] = 0.f;
+		}
 	}
+	_read = from + _period;
 	if (!_cycle (&_in_ptr[0], &_out_ptr[0], _period)) {
 		_running = false;
 		return;
@@ -434,10 +514,10 @@ MediaKitNode::AcceptFormat (const media_destination& destination, media_format* 
 	format->type = B_MEDIA_RAW_AUDIO;
 	media_raw_audio_format& a = format->u.raw_audio;
 	const media_raw_audio_format& w = media_raw_audio_format::wildcard;
-	/* shortcut: no resampling and float/int16/int32 only; add a resampler when a source can't run at the mixer's rate */
+	/* shortcut: float/int16/int32 only; add the others when a source has nothing else */
 	if (a.frame_rate == w.frame_rate) {
 		a.frame_rate = _rate;
-	} else if (a.frame_rate != _rate) {
+	} else if (a.frame_rate != _rate && !make_resampler (a.frame_rate, _rate, 1)) {
 		return B_MEDIA_BAD_FORMAT;
 	}
 	if (a.format == w.format) {
@@ -477,29 +557,94 @@ MediaKitNode::BufferReceived (BBuffer* buffer)
 		buffer->Recycle ();
 		return;
 	}
-	/* shortcut: input is taken as it arrives, not aligned to its timestamps; align when recording latency must be exact */
-	const media_raw_audio_format& a = _ins[id].in.format.u.raw_audio;
+	if (_freewheel) { // the engine doesn't record then
+		buffer->Recycle ();
+		return;
+	}
+	In& in = _ins[id];
+	const media_raw_audio_format& a = in.in.format.u.raw_audio;
 	const int ch = std::max ((int) a.channel_count, 1);
 	const size_t bytes = a.format & 0xf; // B_AUDIO_FLOAT/INT = 4, SHORT = 2
 	const size_t frames = buffer->SizeUsed () / (bytes * ch);
-	const size_t cap = 4 * _period;
-	for (int c = 0; c < ch && id + c < _n_in; ++c) {
-		std::vector<float>& q = _fifo[id + c]; // a multichannel source fills the ports from this one up
-		for (size_t s = 0; s < frames; ++s) {
-			const size_t k = s * ch + c;
-			float v;
-			switch (a.format) {
-			case media_raw_audio_format::B_AUDIO_SHORT: v = ((const int16*) buffer->Data ())[k] / 32768.f; break;
-			case media_raw_audio_format::B_AUDIO_INT:   v = ((const int32*) buffer->Data ())[k] / 2147483648.f; break;
-			default:                                    v = ((const float*) buffer->Data ())[k]; break;
-			}
-			q.push_back (v);
+	const double ratio = _rate / a.frame_rate;
+	const double half = _ring[id].size () / 2;
+
+	/* Where the buffer belongs, from its time stamp. A stream is then taken as
+	 * contiguous, so that rounding and jitter don't tear it.
+	 * shortcut: a source with a clock of its own drifts, and jumps by max_jitter when it's
+	 * that far off; follow it with a variable resampler if such a card is used */
+	double stamp = (buffer->Header ()->start_time - _start_time) * (double) _rate / 1e6;
+	if (std::fabs (stamp + in.skew - _read) > half) {
+		in.skew = _read + _period - stamp; // no useful time stamp: take it as it arrives
+	}
+	stamp += in.skew;
+	if (!in.anchored || std::fabs (stamp - (in.anchor + in.received * ratio)) > max_jitter * _rate) {
+		in.anchored = true;
+		in.anchor = llrint (stamp);
+		in.received = in.written = 0;
+		if (in.resampler) {
+			/* half a filter of silence first, so that its delay is gone */
+			in.resampler->reset ();
+			in.resampler->inp_count = in.resampler->inpsize () / 2 - 1;
+			in.resampler->inp_data = NULL;
+			in.resampler->out_count = 1024;
+			in.resampler->out_data = NULL;
+			in.resampler->process ();
 		}
-		if (q.size () > cap) {
-			q.erase (q.begin (), q.begin () + (q.size () - cap));
+	}
+
+	_received.resize (frames * ch);
+	const void* data = buffer->Data ();
+	for (size_t k = 0; k < frames * ch; ++k) {
+		switch (a.format) {
+		case media_raw_audio_format::B_AUDIO_SHORT: _received[k] = ((const int16*) data)[k] / 32768.f; break;
+		case media_raw_audio_format::B_AUDIO_INT:   _received[k] = ((const int32*) data)[k] / 2147483648.f; break;
+		default:                                    _received[k] = ((const float*) data)[k]; break;
 		}
 	}
 	buffer->Recycle ();
+	in.received += frames;
+
+	const float* out = _received.data ();
+	size_t n = frames;
+	if (in.resampler) {
+		_resampled.resize (((size_t) (frames * ratio) + 2) * ch);
+		in.resampler->inp_count = frames;
+		in.resampler->inp_data = _received.data ();
+		in.resampler->out_count = _resampled.size () / ch;
+		in.resampler->out_data = _resampled.data ();
+		in.resampler->process ();
+		n = _resampled.size () / ch - in.resampler->out_count;
+		out = _resampled.data ();
+	}
+	const int64_t position = in.anchor + in.written;
+	in.written += n;
+
+	/* Always late: the source needs longer than its buffers tell. Wait longer from now on. */
+	if (position >= _read) {
+		_late_inputs = 0;
+	} else if (++_late_inputs > 8) {
+		_capture_latency += _read - position + _period;
+		_late_inputs = 0;
+	}
+	for (int c = 0; c < ch && id + c < _n_in; ++c) {
+		/* a multichannel source fills the ports from this one up that have none of their own */
+		if (c == 0 || _ins[id + c].in.source == media_source::null) {
+			store (id + c, position, out + c, ch, n);
+		}
+	}
+}
+
+void
+MediaKitNode::store (int port, int64_t position, const float* data, int stride, size_t n)
+{
+	std::vector<float>& q = _ring[port];
+	for (size_t s = 0; s < n; ++s) {
+		const int64_t p = position + s;
+		if (p >= _read && p < _read + (int64_t) q.size ()) {
+			q[p & (q.size () - 1)] = data[s * stride];
+		}
+	}
 }
 
 status_t
@@ -518,9 +663,20 @@ MediaKitNode::Connected (const media_source& producer, const media_destination& 
 		return B_MEDIA_BAD_DESTINATION;
 	}
 	In& in = _ins[where.id];
+	const media_raw_audio_format& a = format.u.raw_audio;
+	in.resampler.reset ();
+	if (a.frame_rate != _rate) {
+		in.resampler = make_resampler (a.frame_rate, _rate, std::max ((int) a.channel_count, 1));
+		if (!in.resampler) {
+			return B_MEDIA_BAD_FORMAT;
+		}
+	}
 	in.in.source = producer;
 	in.in.format = format;
+	in.anchored = false;
+	in.skew = 0;
 	*input = in.in;
+	update_capture_latency ();
 	return B_OK;
 }
 
@@ -530,15 +686,13 @@ MediaKitNode::Disconnected (const media_source& producer, const media_destinatio
 	if (where.port == ControlPort () && where.id >= 0 && where.id < _n_in && _ins[where.id].in.source == producer) {
 		_ins[where.id].in.source = media_source::null;
 		_ins[where.id].in.format = output_format (0);
+		update_capture_latency ();
 	}
 }
 
 status_t
 MediaKitNode::FormatChanged (const media_source& producer, const media_destination& where, int32, const media_format& format)
 {
-	if (where.port != ControlPort () || where.id < 0 || where.id >= _n_in) {
-		return B_MEDIA_BAD_DESTINATION;
-	}
-	_ins[where.id].in.format = format;
-	return B_OK;
+	media_input in;
+	return Connected (producer, where, format, &in);
 }

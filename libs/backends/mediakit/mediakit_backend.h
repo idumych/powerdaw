@@ -187,6 +187,8 @@ public:
 	bool cycle (float* const* in, float* const* out, size_t n);
 
 private:
+	bool freewheel_cycles (float* const* out, size_t n, int64_t t0);
+	void port_changes ();
 	int  register_system_ports ();
 	BackendPort* port_factory (std::string const& name, ARDOUR::DataType type, ARDOUR::PortFlags);
 	int  connect_to_system ();
@@ -200,14 +202,15 @@ private:
 	uint32_t _systemic_output_latency;
 
 	std::atomic<bool> _running;
-	bool  _freewheel;
-	bool  _freewheeling;
+	bool  _freewheel;                // what the engine was told, in the node's thread
+	std::atomic<bool> _freewheeling; // what was asked for
 	bool  _cycle_started;
 	float _dsp_load;
 	DSPLoadCalculator _dsp_load_calc;
 	int64_t _cycle_start_us;
 	samplecnt_t _processed_samples;
 	uint32_t _reported_late;
+	int64_t  _reported_latency[2]; // playback, capture
 
 	friend class MediaKitMidi; // adds and removes its ports
 	MediaKitMidi* _midi;

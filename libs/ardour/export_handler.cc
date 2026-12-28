@@ -123,6 +123,7 @@ ExportHandler::ExportHandler (Session & session)
 {
 	pthread_mutex_init (&_timespan_mutex, 0);
 	pthread_cond_init (&_timespan_cond, 0);
+	_timespan_finished = false;
 	_timespan_thread_active.store (1);
 	_timespan_thread = PBD::Thread::create (std::bind (_timespan_thread_run, this), "ExportHandler");
 	if (!_timespan_thread) {
@@ -161,7 +162,12 @@ ExportHandler::_timespan_thread_run (void* me)
 
 	pthread_mutex_lock (&self->_timespan_mutex);
 	while (self->_timespan_thread_active.load ()) {
-		pthread_cond_wait (&self->_timespan_cond, &self->_timespan_mutex);
+		/* pthread_cond_wait () may return without a signal (on Haiku it does when an
+		 * encoder process exits): that must not start the timespan again */
+		while (!self->_timespan_finished && self->_timespan_thread_active.load ()) {
+			pthread_cond_wait (&self->_timespan_cond, &self->_timespan_mutex);
+		}
+		self->_timespan_finished = false;
 		if (!self->_timespan_thread_active.load ()) {
 			break;
 		} else {
@@ -180,10 +186,12 @@ ExportHandler::_timespan_thread_run (void* me)
 void
 ExportHandler::timespan_thread_wakeup ()
 {
-	if (pthread_mutex_trylock (&_timespan_mutex) == 0) {
-		pthread_cond_signal (&_timespan_cond);
-		pthread_mutex_unlock (&_timespan_mutex);
-	}
+	/* The thread holds the mutex only while it starts a timespan, with the export
+	 * status locked, and our caller has that lock: this doesn't block for long. */
+	pthread_mutex_lock (&_timespan_mutex);
+	_timespan_finished = true;
+	pthread_cond_signal (&_timespan_cond);
+	pthread_mutex_unlock (&_timespan_mutex);
 }
 
 /** Add an export to the `to-do' list */
