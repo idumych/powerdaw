@@ -11,9 +11,10 @@ Terminal with the `powerdaw` launcher.
 PowerDAW is based on [Ardour](https://ardour.org) (GPL-2.0-or-later) and is under
 the same licence. It is not affiliated with or endorsed by the Ardour project.
 
-The audio backend is chosen by name: `ARDOUR_BACKEND` (default `None (Dummy)`,
-with its `Sine Wave` input), and `ARDOUR_DEVICE` for the device. The Media Kit
-backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
+The audio backend is Media Kit by default, so PowerDAW shows up as a node in
+Cortex; File ▸ Settings… changes it. For tests, `ARDOUR_BACKEND` and
+`ARDOUR_DEVICE` override it (`ARDOUR_BACKEND="None (Dummy)"
+ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 
 ## Status
 
