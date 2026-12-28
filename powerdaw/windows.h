@@ -6,6 +6,7 @@
 
 #include <Window.h>
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -20,6 +21,8 @@ class BTextControl;
 class BGroupLayout;
 class BScrollBar;
 class TimelineView;
+class AutomationLane;
+class LaneHeader;
 class TrackHeader;
 class MixerStrip;
 
@@ -108,6 +111,8 @@ private:
 	BScrollBar*      _vscroll;
 	BView*           _header_group;
 	std::vector<TrackHeader*> _header_views;
+	std::vector<LaneHeader*>  _lane_views;
+	std::map<std::shared_ptr<ARDOUR::Route>, std::shared_ptr<AutomationLane> > _lanes; // the ones shown
 	RouteVector      _routes;
 	bool             _was_dirty;
 	uint64           _region_signature;

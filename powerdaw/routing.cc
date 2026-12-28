@@ -101,29 +101,6 @@ private:
 	std::function<void ()> _f;
 };
 
-/* a menu (BMenu or BPopUpMenu) filled each time it opens */
-template <class Base>
-class FilledMenu : public Base
-{
-public:
-	FilledMenu (const char* name, std::function<void (BMenu*)> fill) : Base (name), _fill (fill) {}
-
-protected:
-	bool AddDynamicItem (BMenu::add_state state) override
-	{
-		if (state == BMenu::B_INITIAL_ADD) {
-			while (BMenuItem* item = this->RemoveItem ((int32)0)) {
-				delete item;
-			}
-			_fill (this);
-		}
-		return false;
-	}
-
-private:
-	std::function<void (BMenu*)> _fill;
-};
-
 /* ---- connections ----------------------------------------------------------- */
 
 typedef std::set<std::string> PortNames;
@@ -826,10 +803,11 @@ PanRoute (std::shared_ptr<Route> r, double azimuth)
 {
 	std::shared_ptr<AutomationControl> pan   = r->pan_azimuth_control ();
 	std::shared_ptr<AutomationControl> width = r->pan_width_control ();
-	if (!pan) {
-		return;
+	if (!pan || !pan->writable ()) {
+		return; // or it follows its automation
 	}
-	if (!width) {
+	if (!width || pan->automation_state () != Off) {
+		/* one channel, or automated: then the panner itself narrows what doesn't fit */
 		pan->set_value (azimuth, PBD::Controllable::NoGroup);
 		return;
 	}
@@ -840,7 +818,7 @@ PanRoute (std::shared_ptr<Route> r, double azimuth)
 	double w    = width->get_value ();
 	bool   full = fabs (w) >= room (pan->get_value ()) - 0.001;
 	double to   = full ? room (azimuth) : std::min (fabs (w), room (azimuth));
-	width->set_value (copysign (std::min (fabs (w), to), w), PBD::Controllable::NoGroup);
+	width->set_value (copysign (std::min ({ fabs (w), to, room (pan->get_value ()) }), w), PBD::Controllable::NoGroup);
 	pan->set_value (azimuth, PBD::Controllable::NoGroup);
 	width->set_value (copysign (to, w), PBD::Controllable::NoGroup);
 }

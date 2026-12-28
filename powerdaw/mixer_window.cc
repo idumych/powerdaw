@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "automation.h"
 #include "routing.h"
 #include "plugins.h"
 #include "windows.h"
@@ -17,6 +18,7 @@
 
 #include <cmath>
 
+#include "ardour/automation_control.h"
 #include "ardour/meter.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
@@ -104,13 +106,15 @@ public:
 
 		_processors = new ProcessorBox (route);
 
-		_pan = new BSlider ("pan", NULL, Msg (kMsgMixPan, index), 0, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
+		_pan = new TouchSlider ("pan", NULL, Msg (kMsgMixPan, index), 0, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
 		_pan->SetModificationMessage (Msg (kMsgMixPan, index));
+		_pan->SetControl (route->pan_azimuth_control ());
 		_pan->SetLimitLabels ("L", "R");
 		_pan->SetEnabled (route->pan_azimuth_control () != NULL);
 
-		_gain = new BSlider ("fader", NULL, Msg (kMsgMixGain, index), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
+		_gain = new TouchSlider ("fader", NULL, Msg (kMsgMixGain, index), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
 		_gain->SetModificationMessage (Msg (kMsgMixGain, index));
+		_gain->SetControl (route->gain_control ());
 		_gain->SetLimitLabels ("-inf", "+6 dB");
 		_gain->SetExplicitMinSize (BSize (B_SIZE_UNSET, 160));
 
@@ -182,6 +186,7 @@ public:
 			std::shared_ptr<AutomationControl> pan = _route->pan_azimuth_control ();
 			if (_pan->IsEnabled () != (pan != NULL)) {
 				_pan->SetEnabled (pan != NULL); // the outputs changed
+				_pan->SetControl (pan);
 			}
 			if (pan) {
 				int32 p = lrint (pan->get_value () * 100);
@@ -236,8 +241,8 @@ private:
 	bigtime_t    _last_user;
 	BStringView* _name;
 	ProcessorBox* _processors;
-	BSlider*     _pan;
-	BSlider*     _gain;
+	TouchSlider* _pan;
+	TouchSlider* _gain;
 	MeterView*   _meter;
 	BStringView* _db;
 	BButton*     _mute;
@@ -311,7 +316,7 @@ MixerWindow::MessageReceived (BMessage* msg)
 				break;
 			}
 			MixerStrip*                        s = _strip_views[index];
-			std::shared_ptr<PBD::Controllable> c;
+			std::shared_ptr<AutomationControl> c;
 			double                             value = 0;
 			int32                              on    = 0;
 			msg->FindInt32 ("be:value", &on); // the value at click time
@@ -330,6 +335,8 @@ MixerWindow::MessageReceived (BMessage* msg)
 				case kMsgMixMute:
 					c     = s->route ()->mute_control ();
 					value = on == B_CONTROL_ON;
+					RunInApp ([c, value] { SetAutomated (c, value); });
+					c.reset ();
 					break;
 				case kMsgMixSolo:
 					c     = s->route ()->solo_control ();

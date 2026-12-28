@@ -3,6 +3,7 @@
  * the window with a plugin's parameters. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "automation.h"
 #include "plugins.h"
 #include "windows.h"
 
@@ -49,6 +50,8 @@ enum {
 	kMsgFilter       = 'Lflt',
 	kMsgPicked       = 'Lpik',
 	kMsgSelected     = 'Lsel',
+	kMsgRescan       = 'Lres',
+	kMsgRescanned    = 'Lrsd',
 	kMsgPluginPulse  = 'Gpls',
 	kMsgParameter    = 'Gpar', // "row", and "value" from a menu
 	kMsgPluginBypass = 'Gbyp',
@@ -202,6 +205,8 @@ public:
 
 		BButton* cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
 		_add            = new BButton ("add", "Add", new BMessage (kMsgPicked));
+		_rescan         = new BButton ("rescan", "Rescan", new BMessage (kMsgRescan));
+		_rescan->SetToolTip ("Look for plugins installed since PowerDAW was started");
 		_add->MakeDefault (true);
 
 		BLayoutBuilder::Group<> (this, B_VERTICAL)
@@ -209,6 +214,7 @@ public:
 			.Add (_search)
 			.Add (_list)
 			.AddGroup (B_HORIZONTAL)
+				.Add (_rescan)
 				.AddGlue ()
 				.Add (cancel)
 				.Add (_add)
@@ -222,6 +228,20 @@ public:
 	{
 		switch (msg->what) {
 			case kMsgFilter:
+				Filter ();
+				break;
+			case kMsgRescan: {
+				_rescan->SetEnabled (false);
+				BMessenger me (this);
+				RunInApp ([me] {
+					PluginManager::instance ().refresh (true);
+					me.SendMessage (kMsgRescanned);
+				});
+				break;
+			}
+			case kMsgRescanned:
+				_plugins = KnownPlugins (false);
+				_rescan->SetEnabled (true);
 				Filter ();
 				break;
 			case kMsgSelected:
@@ -279,6 +299,7 @@ private:
 	BTextControl*              _search;
 	BColumnListView*           _list;
 	BButton*                   _add;
+	BButton*                   _rescan;
 };
 
 /* ---- a plugin's parameters ------------------------------------------------- */
@@ -345,7 +366,7 @@ struct ParameterRow {
 
 	std::weak_ptr<AutomationControl> control;
 	ParameterDescriptor              desc;
-	BSlider*      slider;
+	TouchSlider*  slider;
 	BCheckBox*    check;
 	BMenuField*   menu;
 	BTextControl* text;    // a text property
@@ -753,8 +774,9 @@ private:
 			_grid->AddView (row.value, 2, index);
 		} else {
 			int32 steps = row.Whole () ? std::max<int32> (1, lrint (d.upper - d.lower)) : kSliderSteps;
-			row.slider  = new BSlider ("slider", NULL, RowMessage (kMsgParameter, index), 0, steps, B_HORIZONTAL, B_BLOCK_THUMB);
+			row.slider  = new TouchSlider ("slider", NULL, RowMessage (kMsgParameter, index), 0, steps, B_HORIZONTAL, B_BLOCK_THUMB);
 			row.slider->SetModificationMessage (RowMessage (kMsgParameter, index));
+			row.slider->SetControl (row.control);
 			row.slider->SetKeyIncrementValue (row.Whole () ? 1 : kSliderSteps / 100);
 			row.slider->SetExplicitMinSize (BSize (200, B_SIZE_UNSET));
 			_grid->AddView (row.slider, 1, index);
@@ -791,9 +813,12 @@ private:
 		}
 		row.changed = system_time ();
 		std::weak_ptr<AutomationControl> control = c;
+		bool                             slider  = row.slider != NULL; // tells the engine itself when it's held
 		RunInApp ([=] {
 			std::shared_ptr<AutomationControl> c = control.lock ();
-			if (c) {
+			if (c && !slider) {
+				SetAutomated (c, value);
+			} else if (c) {
 				c->set_value (value, PBD::Controllable::NoGroup);
 			}
 		});

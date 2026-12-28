@@ -33,6 +33,7 @@
 #include "ardour/audioengine.h"
 #include "ardour/audio_backend.h"
 #include "ardour/audiofilesource.h"
+#include "ardour/automation_watch.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/plugin_manager.h"
 #include "ardour/session.h"
@@ -349,9 +350,7 @@ App::StartEngine (uint32 rate)
 	static bool plugins_listed = false;
 	if (!plugins_listed) {
 		/* a GUI lists plugins itself once the engine runs. This looks through all LV2 and
-		 * LADSPA folders; only VST has a cache.
-		 * shortcut: a plugin installed meanwhile shows up after a restart, add a rescan
-		 * (lilv's world has to be loaded again) if that annoys people */
+		 * LADSPA folders; only VST has a cache. The Add plugin window can do it again. */
 		PluginManager::instance ().refresh (true);
 		plugins_listed = true;
 	}
@@ -452,6 +451,7 @@ App::SessionReady (ARDOUR::Session* s, const std::string& folder)
 {
 	_session        = s;
 	_session_folder = folder;
+	AutomationWatch::instance ().set_session (s); // records in Write and Touch; lets go of the session itself
 	AddRecent (folder);
 
 	/* the windows notice added and removed tracks themselves (their pulse) */

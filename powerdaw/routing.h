@@ -5,15 +5,39 @@
  */
 #pragma once
 
+#include <MenuItem.h>
 #include <Point.h>
 
+#include <functional>
 #include <memory>
 
 namespace ARDOUR { class Session; class Route; }
 
-class BMenu;
 class BStringView;
 class BView;
+
+/* a menu (BMenu or BPopUpMenu) filled each time it opens */
+template <class Base>
+class FilledMenu : public Base
+{
+public:
+	FilledMenu (const char* name, std::function<void (BMenu*)> fill) : Base (name), _fill (fill) {}
+
+protected:
+	bool AddDynamicItem (BMenu::add_state state) override
+	{
+		if (state == BMenu::B_INITIAL_ADD) {
+			while (BMenuItem* item = this->RemoveItem ((int32)0)) {
+				delete item;
+			}
+			_fill (this);
+		}
+		return false;
+	}
+
+private:
+	std::function<void (BMenu*)> _fill;
+};
 
 /* the mixer strip's Input and Output menus and its Sends… button; updates itself */
 BView* NewRoutingView (std::shared_ptr<ARDOUR::Route>);
