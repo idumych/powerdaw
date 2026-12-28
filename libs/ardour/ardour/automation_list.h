@@ -55,6 +55,7 @@ public:
 	{}
 
 	PBD::PropertyBase* clone () const;
+	PBD::PropertyBase* clone_from_xml (XMLNode const &) const;
 
 private:
 	/* No copy-construction nor assignment */

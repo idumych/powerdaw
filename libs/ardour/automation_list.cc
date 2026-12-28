@@ -567,3 +567,34 @@ AutomationListProperty::clone () const
 		std::shared_ptr<AutomationList> (new AutomationList (*this->_current.get()))
 		);
 }
+
+/** Create a change from what get_changes_as_xml() saved, so that undo still
+ *  covers fades and envelopes after a session has been closed and reopened.
+ */
+PBD::PropertyBase *
+AutomationListProperty::clone_from_xml (XMLNode const & changes) const
+{
+	XMLNode const* node = changes.child (property_name ());
+	if (!node) {
+		return 0;
+	}
+
+	Ptr lists[2];
+	int n = 0;
+	for (char const* which : { "from", "to" }) {
+		XMLNode const* side = node->child (which);
+		if (!side || side->children ().size () != 1) {
+			return 0;
+		}
+		/* without its ID, or the session would take this copy for the list itself */
+		XMLNode state (*side->children ().front ());
+		state.remove_property ("id");
+		lists[n].reset (new AutomationList (*_current));
+		if (lists[n]->set_state (state, Stateful::loading_state_version)) {
+			return 0;
+		}
+		++n;
+	}
+
+	return new AutomationListProperty (property_id (), lists[0], lists[1]);
+}

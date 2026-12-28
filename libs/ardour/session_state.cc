@@ -2058,8 +2058,11 @@ Session::state (SessionSaveDisposition ssd, snapshot_t snapshot_type) const
 				assert (r->sources().size() > 0 && r->master_sources().size() > 0);
 				/* only store regions not attached to playlists */
 				if (r->playlist() == 0) {
-					if (std::dynamic_pointer_cast<AudioRegion>(r)) {
-						child->add_child_nocopy ((std::dynamic_pointer_cast<AudioRegion>(r))->get_basic_state ());
+					std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion>(r);
+					/* undo can bring a region back after the session was reopened:
+					 * keep its fades, unless they are the default ones */
+					if (ar && ar->fade_in_length ().samples () <= 64 && ar->fade_out_length ().samples () <= 64) {
+						child->add_child_nocopy (ar->get_basic_state ());
 					} else {
 						child->add_child_nocopy (r->get_state ());
 					}
