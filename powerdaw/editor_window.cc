@@ -990,6 +990,10 @@ TransportKey (ARDOUR::Session* session, BMessage* msg)
 void
 EditorWindow::DispatchMessage (BMessage* msg, BHandler* handler)
 {
+	/* each thread needs its tempo map before it converts a time; the first draw
+	 * comes before the first pulse */
+	Temporal::TempoMap::fetch ();
+
 	/* keys typed into a text field stay there */
 	if (dynamic_cast<BTextView*> (CurrentFocus ()) == NULL) {
 		if (TransportKey (_session, msg)) {
