@@ -1,0 +1,846 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: where tracks and buses
+ * get their signal from and send it to; adding buses, renaming and removing.
+ * GPL-2.0-or-later, like the rest of Ardour.
+ */
+#include "routing.h"
+#include "app.h"
+#include "windows.h"
+
+#include <Alert.h>
+#include <Button.h>
+#include <CheckBox.h>
+#include <GridLayout.h>
+#include <GroupView.h>
+#include <Invoker.h>
+#include <LayoutBuilder.h>
+#include <MenuField.h>
+#include <MenuItem.h>
+#include <PopUpMenu.h>
+#include <Slider.h>
+#include <StringView.h>
+#include <TextControl.h>
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "ardour/audioengine.h"
+#include "ardour/bundle.h"
+#include "ardour/internal_send.h"
+#include "ardour/io.h"
+#include "ardour/port.h"
+#include "ardour/route.h"
+#include "ardour/route_group.h"
+#include "ardour/session.h"
+#include "ardour/track.h"
+#include "ardour/utils.h"
+
+using namespace ARDOUR;
+
+enum {
+	kMsgShowSends = 'Rsnd',
+	kMsgSendOn    = 'Rson', // "index"
+	kMsgSendLevel = 'Rslv', // "index"
+	kMsgRename    = 'Rren',
+	kMsgAddBus    = 'Rbus',
+	kMsgRemove    = 'Rrmv',
+};
+
+typedef std::shared_ptr<Route>       RoutePtr;
+typedef std::function<void (RoutePtr)> RouteCall;
+
+/* Run f on the app thread, unless the route has gone by then. */
+static void
+WithRoute (std::weak_ptr<Route> weak, RouteCall f)
+{
+	RunInApp ([weak, f] {
+		RoutePtr r = weak.lock ();
+		if (r) {
+			f (r);
+		}
+	});
+}
+
+/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
+class SessionWindow
+{
+public:
+	virtual ~SessionWindow () {}
+};
+
+void
+CloseRoutingWindows ()
+{
+	for (int32 i = be_app->CountWindows () - 1; i >= 0; --i) {
+		BWindow* w = be_app->WindowAt (i);
+		if (dynamic_cast<SessionWindow*> (w) && w->Lock ()) {
+			w->Quit ();
+		}
+	}
+}
+
+/* ---- menus ---------------------------------------------------------------- */
+
+/* a menu item that calls f, on the window's or the menu's thread */
+class CallItem : public BMenuItem
+{
+public:
+	CallItem (const char* label, std::function<void ()> f) : BMenuItem (label, NULL), _f (f) {}
+
+protected:
+	status_t Invoke (BMessage*) override
+	{
+		if (IsEnabled ()) { // a pop-up menu invokes disabled items too
+			_f ();
+		}
+		return B_OK;
+	}
+
+private:
+	std::function<void ()> _f;
+};
+
+/* a menu (BMenu or BPopUpMenu) filled each time it opens */
+template <class Base>
+class FilledMenu : public Base
+{
+public:
+	FilledMenu (const char* name, std::function<void (BMenu*)> fill) : Base (name), _fill (fill) {}
+
+protected:
+	bool AddDynamicItem (BMenu::add_state state) override
+	{
+		if (state == BMenu::B_INITIAL_ADD) {
+			while (BMenuItem* item = this->RemoveItem ((int32)0)) {
+				delete item;
+			}
+			_fill (this);
+		}
+		return false;
+	}
+
+private:
+	std::function<void (BMenu*)> _fill;
+};
+
+/* ---- connections ----------------------------------------------------------- */
+
+typedef std::set<std::string> PortNames;
+
+static std::string
+Relative (std::string const& port)
+{
+	return AudioEngine::instance ()->make_port_name_relative (port);
+}
+
+/* what the ports belong to: "Master", "Input 1", "Output 1+2", "None" or "Several" */
+static std::string
+Describe (PortNames const& ports, bool input)
+{
+	std::set<std::string> owners;
+	std::string           hardware;
+	for (auto const& p : ports) {
+		size_t slash = p.rfind ('/');
+		if (p.compare (0, 7, "system:") != 0) {
+			owners.insert (p.substr (0, slash));
+			continue;
+		}
+		std::string name   = AudioEngine::instance ()->get_pretty_name_by_name (p);
+		size_t      number = p.find_last_not_of ("0123456789") + 1;
+		if (name.empty ()) {
+			name = p.substr (number < p.size () ? number : 7);
+		}
+		if (hardware.empty ()) {
+			bool midi = p.find ("midi") != std::string::npos;
+			hardware  = midi ? (input ? "MIDI input " : "MIDI output ") : (input ? "Input " : "Output ");
+		} else {
+			hardware += "+";
+		}
+		hardware += name;
+	}
+	if (!hardware.empty ()) {
+		owners.insert (hardware);
+	}
+	return owners.empty () ? "None" : owners.size () == 1 ? *owners.begin () : "Several";
+}
+
+static PortNames
+Connected (std::shared_ptr<IO> io)
+{
+	PortNames out;
+	for (auto const& p : *io->ports ()) {
+		std::vector<std::string> names;
+		p->get_connections (names);
+		for (auto const& n : names) {
+			out.insert (Relative (n));
+		}
+	}
+	return out;
+}
+
+static PortNames
+BundlePorts (std::shared_ptr<Bundle> b)
+{
+	PortNames out;
+	for (uint32_t c = 0; c < b->n_total (); ++c) {
+		for (auto const& p : b->channel_ports (c)) {
+			out.insert (Relative (p));
+		}
+	}
+	return out;
+}
+
+/* The routes that the signal reaches from r (downstream), or that reach r, r included.
+ * From the connections, not Route::feeds (): that reads the session's graph, which
+ * isn't locked against the thread that sorts it. */
+static std::set<RoutePtr>
+Reach (RoutePtr r, bool downstream)
+{
+	std::set<RoutePtr>               seen { r };
+	RouteVector                      todo { r };
+	std::shared_ptr<RouteList const> routes = r->session ().get_routes ();
+	while (!todo.empty ()) {
+		RoutePtr at = todo.back ();
+		todo.pop_back ();
+		for (auto const& other : *routes) {
+			if (seen.count (other)) {
+				continue;
+			}
+			if (downstream ? at->direct_feeds_according_to_reality (other) : other->direct_feeds_according_to_reality (at)) {
+				seen.insert (other);
+				todo.push_back (other);
+			}
+		}
+	}
+	return seen;
+}
+
+static bool
+IsBus (RoutePtr r)
+{
+	return !r->is_track () && !r->is_singleton () && !r->is_auditioner () && !r->is_foldbackbus ();
+}
+
+/* The choices for a route's input or output, as Ardour's strips offer them: the
+ * hardware and the other routes with as many channels, without feedback loops. */
+static void
+FillConnections (BMenu* menu, std::weak_ptr<Route> weak, bool input)
+{
+	RoutePtr route = weak.lock ();
+	if (!route) {
+		return;
+	}
+	std::shared_ptr<IO> io      = input ? route->input () : route->output ();
+	PortNames           current = Connected (io);
+	DataType            type    = route->n_outputs ().n_audio () > 0 ? DataType::AUDIO : DataType::MIDI;
+
+	CallItem* none = new CallItem ("None", [weak, input] {
+		WithRoute (weak, [input] (RoutePtr r) { (input ? r->input () : r->output ())->disconnect (); });
+	});
+	none->SetMarked (current.empty ());
+	menu->AddItem (none);
+
+	auto add = [&] (std::shared_ptr<Bundle> b) {
+		if (b->ports_are_inputs () == input) {
+			return;
+		}
+		if (input ? b->nchannels () != route->n_inputs () : b->nchannels ().n (type) != route->n_outputs ().n (type)) {
+			return;
+		}
+		PortNames ports = BundlePorts (b);
+		if (ports.empty () || ports.begin ()->find ("x-virtual-keyboard") != std::string::npos) {
+			return; // PowerDAW has no virtual keyboard
+		}
+		CallItem* item = new CallItem (Describe (ports, input).c_str (), [weak, input, b] {
+			WithRoute (weak, [input, b] (RoutePtr r) {
+				if (input) {
+					r->input ()->connect_ports_to_bundle (b, true);
+				} else {
+					r->output ()->connect_ports_to_bundle (b, true, true);
+				}
+			});
+		});
+		item->SetMarked (ports == current);
+		menu->AddItem (item);
+	};
+
+	menu->AddSeparatorItem ();
+	std::shared_ptr<BundleList const> hardware = route->session ().bundles ();
+	for (auto const& b : *hardware) {
+		add (b);
+	}
+	menu->AddSeparatorItem ();
+	std::set<RoutePtr> loops = Reach (route, input);
+	for (auto const& r : SortedRoutes (&route->session (), true)) {
+		if (!loops.count (r)) {
+			add ((input ? r->output () : r->input ())->bundle ());
+		}
+	}
+	/* no separators without anything to separate */
+	for (int32 i = menu->CountItems () - 1; i > 0; --i) {
+		BMenuItem* next = menu->ItemAt (i + 1);
+		if (dynamic_cast<BSeparatorItem*> (menu->ItemAt (i)) && (!next || dynamic_cast<BSeparatorItem*> (next))) {
+			delete menu->RemoveItem (i);
+		}
+	}
+}
+
+/* ---- sends ------------------------------------------------------------------ */
+
+static uint32
+CountSends (RoutePtr r)
+{
+	uint32 n = 0;
+	r->foreach_processor ([&n] (std::weak_ptr<Processor> w) {
+		std::shared_ptr<InternalSend> s = std::dynamic_pointer_cast<InternalSend> (w.lock ());
+		n += s && s->role () == Delivery::Aux;
+	});
+	return n;
+}
+
+/* One row per bus: a checkbox that adds or removes the send, and its level. */
+class SendsView : public BGroupView
+{
+public:
+	SendsView (RoutePtr route)
+		: BGroupView (B_VERTICAL)
+		, _route (route)
+		, _rows (NULL)
+	{
+		SetFlags (Flags () | B_PULSE_NEEDED);
+		GroupLayout ()->SetInsets (B_USE_WINDOW_INSETS);
+	}
+
+	void AttachedToWindow () override
+	{
+		BGroupView::AttachedToWindow ();
+		Pulse ();
+	}
+
+	void Pulse () override
+	{
+		RouteVector all = SortedRoutes (&_route->session (), false);
+		if (std::find (all.begin (), all.end (), _route) == all.end ()) {
+			Window ()->PostMessage (B_QUIT_REQUESTED); // the track was removed
+			return;
+		}
+		RouteVector buses;
+		std::string names;
+		for (auto const& r : all) {
+			if (IsBus (r) && r != _route) {
+				buses.push_back (r);
+				names += r->name () + "/";
+			}
+		}
+		if (buses != _buses || names != _names || !_rows) {
+			_buses = buses;
+			_names = names;
+			Rebuild ();
+		}
+		BString title;
+		title.SetToFormat ("Sends from %s", _route->name ().c_str ());
+		if (title != Window ()->Title ()) {
+			Window ()->SetTitle (title);
+		}
+
+		std::set<RoutePtr> loops;
+		if (!_buses.empty ()) {
+			loops = Reach (_route, false);
+		}
+		for (size_t i = 0; i < _buses.size (); ++i) {
+			Row& row = _row[i];
+			if (system_time () - row.changed < 500000) {
+				continue; // let the engine apply the user's change first
+			}
+			std::shared_ptr<Send> send = _route->internal_send_for (_buses[i]);
+			row.on->SetEnabled (send || !loops.count (_buses[i]));
+			row.on->SetValue (send ? B_CONTROL_ON : B_CONTROL_OFF);
+			row.level->SetEnabled (send != NULL);
+			if (send) {
+				int32 pos = lrint (1000 * gain_to_slider_position_with_max (send->gain_control ()->get_value (), 2.0));
+				if (pos != row.level->Value ()) {
+					row.level->SetValue (pos);
+				}
+			}
+			ShowLevel (row);
+		}
+	}
+
+	void MessageReceived (BMessage* msg) override
+	{
+		int32 i = -1;
+		if ((msg->what != kMsgSendOn && msg->what != kMsgSendLevel) || msg->FindInt32 ("index", &i) != B_OK
+		    || i < 0 || i >= (int32)_row.size ()) {
+			BGroupView::MessageReceived (msg);
+			return;
+		}
+		Row&                 row  = _row[i];
+		std::weak_ptr<Route> to   = _buses[i];
+		bool                 on   = row.on->Value () == B_CONTROL_ON;
+		double               gain = slider_position_to_gain_with_max (row.level->Value () / 1000.0, 2.0);
+		row.changed               = system_time ();
+		if (msg->what == kMsgSendOn) {
+			row.level->SetEnabled (on);
+		}
+		ShowLevel (row);
+		WithRoute (_route, [to, on, gain] (RoutePtr from) {
+			RoutePtr bus = to.lock ();
+			if (!bus) {
+				return;
+			}
+			std::shared_ptr<Send> send = from->internal_send_for (bus);
+			if (!on) {
+				if (send) {
+					from->remove_processor (send);
+				}
+				return;
+			}
+			if (!send) {
+				/* shortcut: always after the fader, add a before-fader choice when
+				 * somebody needs a send that ignores the fader (monitor mixes) */
+				from->session ().add_internal_send (bus, from->before_processor_for_placement (PostFader), from);
+				send = from->internal_send_for (bus);
+			}
+			if (send) {
+				send->gain_control ()->set_value (gain, PBD::Controllable::NoGroup);
+			}
+		});
+	}
+
+private:
+	struct Row {
+		BCheckBox*   on;
+		BSlider*     level;
+		BStringView* db;
+		bigtime_t    changed;
+	};
+
+	static void ShowLevel (Row& row)
+	{
+		double  gain = slider_position_to_gain_with_max (row.level->Value () / 1000.0, 2.0);
+		BString text ("-inf dB");
+		if (gain > 0) {
+			text.SetToFormat ("%.1f dB", 20 * log10 (gain));
+		}
+		if (text != row.db->Text ()) {
+			row.db->SetText (text);
+		}
+	}
+
+	void Rebuild ()
+	{
+		if (_rows) {
+			_rows->RemoveSelf ();
+			delete _rows;
+		}
+		_row.clear ();
+		_rows = new BView ("rows", 0);
+		_rows->SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
+		BGridLayout* grid = new BGridLayout (B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING);
+		_rows->SetLayout (grid);
+		if (_buses.empty ()) {
+			grid->AddView (new BStringView ("none", "There is no other bus to send to. Add one with Track ▸ Add bus…"), 0, 0);
+		}
+		for (size_t i = 0; i < _buses.size (); ++i) {
+			BMessage on (kMsgSendOn);
+			on.AddInt32 ("index", i);
+			BMessage level (kMsgSendLevel);
+			level.AddInt32 ("index", i);
+			Row row;
+			row.on    = new BCheckBox ("on", _buses[i]->name ().c_str (), new BMessage (on));
+			row.level = new BSlider ("level", NULL, new BMessage (level), 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
+			row.level->SetModificationMessage (new BMessage (level));
+			row.level->SetLimitLabels ("-inf", "+6 dB");
+			row.level->SetExplicitMinSize (BSize (220, B_SIZE_UNSET));
+			row.db = new BStringView ("db", "-inf dB");
+			row.db->SetExplicitMinSize (BSize (be_plain_font->StringWidth ("-000.0 dB"), B_SIZE_UNSET));
+			row.changed = 0;
+			grid->AddView (row.on, 0, i);
+			grid->AddView (row.level, 1, i);
+			grid->AddView (row.db, 2, i);
+			_row.push_back (row);
+		}
+		AddChild (_rows);
+		for (Row& row : _row) {
+			row.on->SetTarget (this);
+			row.level->SetTarget (this);
+		}
+	}
+
+	RoutePtr         _route;
+	RouteVector      _buses;
+	std::string      _names;
+	BView*           _rows;
+	std::vector<Row> _row;
+};
+
+class SendsWindow : public BWindow, public SessionWindow
+{
+public:
+	SendsWindow (RoutePtr r)
+		: BWindow (BRect (0, 0, 400, 100), "Sends", B_TITLED_WINDOW,
+		           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE)
+		, route (r.get ())
+	{
+		SetPulseRate (200000);
+		BLayoutBuilder::Group<> (this, B_VERTICAL, 0).Add (new SendsView (r));
+		CenterOnScreen ();
+	}
+
+	Route* const route; // only compared
+};
+
+static void
+ShowSends (RoutePtr r)
+{
+	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
+		SendsWindow* w = dynamic_cast<SendsWindow*> (be_app->WindowAt (i));
+		if (w && w->route == r.get () && w->Lock ()) {
+			w->Activate ();
+			w->Unlock ();
+			return;
+		}
+	}
+	(new SendsWindow (r))->Show ();
+}
+
+/* ---- the strip's block ------------------------------------------------------- */
+
+class RoutingView : public BGroupView
+{
+public:
+	RoutingView (RoutePtr route)
+		: BGroupView (B_VERTICAL, 2)
+		, _route (route)
+	{
+		SetFlags (Flags () | B_PULSE_NEEDED);
+		_input  = Field ("input", "Input:", true);
+		_output = Field ("output", "Output:", false);
+		_sends  = new BButton ("sends", "Sends…", new BMessage (kMsgShowSends));
+		BLayoutBuilder::Grid<> grid (B_USE_SMALL_SPACING, 2);
+		grid.Add (_input->CreateLabelLayoutItem (), 0, 0)
+			.Add (_input->CreateMenuBarLayoutItem (), 1, 0)
+			.Add (_output->CreateLabelLayoutItem (), 0, 1)
+			.Add (_output->CreateMenuBarLayoutItem (), 1, 1);
+		GroupLayout ()->AddItem (grid);
+		AddChild (_sends);
+		Pulse ();
+	}
+
+	void AttachedToWindow () override
+	{
+		BGroupView::AttachedToWindow ();
+		_sends->SetTarget (this);
+	}
+
+	void Pulse () override
+	{
+		/* the engine won't let go of the input of a track that is recording */
+		std::shared_ptr<Track> t    = std::dynamic_pointer_cast<Track> (_route);
+		bool                   busy = t && t->rec_enable_control ()->get_value () > 0 && _route->session ().actively_recording ();
+		Show (_input, _route->input (), true, !busy && !_route->is_master ());
+		Show (_output, _route->output (), false, !busy);
+
+		uint32  n = CountSends (_route);
+		BString label ("Sends…");
+		if (n > 0) {
+			label.SetToFormat ("Sends (%" B_PRIu32 ")…", n);
+		}
+		if (label != _sends->Label ()) {
+			_sends->SetLabel (label);
+		}
+		_sends->SetEnabled (!_route->is_singleton () && _route->n_outputs ().n_audio () > 0);
+	}
+
+	void MessageReceived (BMessage* msg) override
+	{
+		if (msg->what == kMsgShowSends) {
+			ShowSends (_route);
+		} else {
+			BGroupView::MessageReceived (msg);
+		}
+	}
+
+private:
+	BMenuField* Field (const char* name, const char* label, bool input)
+	{
+		std::weak_ptr<Route> weak = _route;
+		BPopUpMenu* menu = new FilledMenu<BPopUpMenu> (name, [weak, input] (BMenu* m) { FillConnections (m, weak, input); });
+		menu->SetRadioMode (false);
+		menu->SetLabelFromMarked (false);
+		return new BMenuField (name, label, menu);
+	}
+
+	static void Show (BMenuField* field, std::shared_ptr<IO> io, bool input, bool enabled)
+	{
+		std::string label = Describe (Connected (io), input);
+		if (label != field->MenuItem ()->Label ()) {
+			field->MenuItem ()->SetLabel (label.c_str ());
+		}
+		if (enabled != field->IsEnabled ()) {
+			field->SetEnabled (enabled);
+		}
+	}
+
+	RoutePtr    _route;
+	BMenuField* _input;
+	BMenuField* _output;
+	BButton*    _sends;
+};
+
+BView*
+NewRoutingView (std::shared_ptr<Route> r)
+{
+	return new RoutingView (r);
+}
+
+/* ---- rename, remove, add ------------------------------------------------------ */
+
+static BGroupLayout*
+Buttons (BWindow* window, const char* label, uint32 what)
+{
+	BButton* cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
+	BButton* ok     = new BButton ("ok", label, new BMessage (what));
+	window->SetDefaultButton (ok);
+	return BLayoutBuilder::Group<> (B_HORIZONTAL).AddGlue ().Add (cancel).Add (ok);
+}
+
+class RenameWindow : public BWindow, public SessionWindow
+{
+public:
+	RenameWindow (RoutePtr r)
+		: BWindow (BRect (0, 0, 320, 80), r->is_track () ? "Rename track" : "Rename bus", B_TITLED_WINDOW,
+		           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE)
+		, _route (r)
+	{
+		_name = new BTextControl ("name", "Name:", r->name ().c_str (), NULL);
+		_name->SetExplicitMinSize (BSize (260, B_SIZE_UNSET));
+		/* the engine replaces these (they can't be in file names) */
+		for (const char* c = "<>:\"/\\|?*"; *c; ++c) {
+			_name->TextView ()->DisallowChar (*c);
+		}
+		BLayoutBuilder::Group<> (this, B_VERTICAL)
+			.SetInsets (B_USE_WINDOW_INSETS)
+			.Add (_name)
+			.Add (Buttons (this, "Rename", kMsgRename));
+		_name->MakeFocus (true);
+		_name->TextView ()->SelectAll ();
+		CenterOnScreen ();
+	}
+
+	void MessageReceived (BMessage* msg) override
+	{
+		if (msg->what != kMsgRename) {
+			BWindow::MessageReceived (msg);
+			return;
+		}
+		std::string name = _name->Text ();
+		if (name.find_first_not_of (" .") == std::string::npos) {
+			_name->MakeFocus (true);
+			return;
+		}
+		/* a name that's taken gets a number from the engine */
+		WithRoute (_route, [name] (RoutePtr r) { r->set_name (name); });
+		Quit ();
+	}
+
+private:
+	std::weak_ptr<Route> _route;
+	BTextControl*        _name;
+};
+
+class RemoveAlert : public BAlert, public SessionWindow
+{
+public:
+	RemoveAlert (RoutePtr r)
+		: BAlert ("Remove", Text (r).c_str (), "Cancel", "Remove", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT)
+		, _invoker (r)
+	{
+		SetShortcut (0, B_ESCAPE);
+		SetDefaultButton (ButtonAt (0));
+	}
+
+	void Ask () { Go (&_invoker); }
+
+private:
+	static std::string Text (RoutePtr r)
+	{
+		return std::string ("Remove the ") + (r->is_track () ? "track" : "bus") + " \"" + r->name () + "\"? "
+		       + (r->is_track () ? "Its regions, settings and sends go with it; recorded files stay in the session's folder."
+		                         : "Its settings and every send to it go with it.")
+		       + " This can't be undone.";
+	}
+
+	/* called on the alert's thread */
+	class Invoker : public BInvoker
+	{
+	public:
+		Invoker (RoutePtr r) : BInvoker (new BMessage (kMsgRemove), NULL), _route (r) {}
+		status_t Invoke (BMessage*) override
+		{
+			if (Message ()->GetInt32 ("which", 0) == 1) {
+				WithRoute (_route, [] (RoutePtr r) {
+					if (!r->session ().actively_recording ()) {
+						r->session ().remove_route (r);
+					}
+				});
+			}
+			return B_OK;
+		}
+
+	private:
+		std::weak_ptr<Route> _route;
+	};
+
+	Invoker _invoker;
+};
+
+class AddBusWindow : public BWindow, public SessionWindow
+{
+public:
+	AddBusWindow (ARDOUR::Session* session)
+		: BWindow (BRect (0, 0, 320, 110), "Add bus", B_TITLED_WINDOW,
+		           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE)
+		, _session (session)
+	{
+		_name = new BTextControl ("name", "Name:", "Bus", NULL);
+		BPopUpMenu* menu = new BPopUpMenu ("channels");
+		menu->AddItem (new BMenuItem ("Mono", NULL));
+		menu->AddItem (new BMenuItem ("Stereo", NULL));
+		menu->ItemAt (1)->SetMarked (true);
+		_channels = new BMenuField ("channels", "Input:", menu);
+		BLayoutBuilder::Group<> (this, B_VERTICAL)
+			.SetInsets (B_USE_WINDOW_INSETS)
+			.AddGrid ()
+				.AddTextControl (_name, 0, 0)
+				.AddMenuField (_channels, 0, 1)
+			.End ()
+			.Add (Buttons (this, "Add", kMsgAddBus));
+		_name->MakeFocus (true);
+		_name->TextView ()->SelectAll ();
+		CenterOnScreen ();
+	}
+
+	void MessageReceived (BMessage* msg) override
+	{
+		if (msg->what != kMsgAddBus) {
+			BWindow::MessageReceived (msg);
+			return;
+		}
+		ARDOUR::Session* session  = _session;
+		std::string      name     = _name->Text ();
+		int              channels = _channels->Menu ()->FindMarkedIndex () == 0 ? 1 : 2;
+		RunInApp ([session, name, channels] {
+			if (App::Get ()->Session () == session) {
+				session->new_audio_route (channels, 2, std::shared_ptr<RouteGroup> (), 1, name,
+				                          PresentationInfo::AudioBus, PresentationInfo::max_order);
+			}
+		});
+		Quit ();
+	}
+
+private:
+	ARDOUR::Session* _session;
+	BTextControl*    _name;
+	BMenuField*      _channels;
+};
+
+/* adds the item that renames (or removes) r, disabled while the engine would refuse */
+static void
+AddRouteItem (BMenu* menu, const char* label, RoutePtr r, bool rename)
+{
+	std::weak_ptr<Route> weak = r;
+	CallItem*            item = new CallItem (label, [weak, rename] {
+		RoutePtr r = weak.lock ();
+		if (r && rename) {
+			(new RenameWindow (r))->Show ();
+		} else if (r) {
+			(new RemoveAlert (r))->Ask ();
+		}
+	});
+	std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
+	item->SetEnabled (rename ? !t || t->rec_enable_control ()->get_value () == 0 : !r->session ().actively_recording ());
+	menu->AddItem (item);
+}
+
+void
+RouteMenu (BView* view, BPoint where, std::shared_ptr<Route> r)
+{
+	uint32 buttons = 0;
+	if (view->Window ()->CurrentMessage ()) {
+		view->Window ()->CurrentMessage ()->FindInt32 ("buttons", (int32*)&buttons);
+	}
+	if (!(buttons & B_SECONDARY_MOUSE_BUTTON) || r->is_singleton ()) {
+		return;
+	}
+	BPopUpMenu* menu = new BPopUpMenu ("route", false, false);
+	AddRouteItem (menu, "Rename…", r, true);
+	AddRouteItem (menu, "Remove", r, false);
+	menu->SetAsyncAutoDestruct (true);
+	menu->Go (view->ConvertToScreen (where), true, true, true);
+}
+
+void
+AddRoutingItems (BMenu* track, ARDOUR::Session* session)
+{
+	track->AddItem (new CallItem ("Add bus…", [session] { (new AddBusWindow (session))->Show (); }));
+	track->AddSeparatorItem ();
+	for (bool rename : { true, false }) {
+		track->AddItem (new FilledMenu<BMenu> (rename ? "Rename" : "Remove", [session, rename] (BMenu* menu) {
+			for (auto const& r : SortedRoutes (session, false)) {
+				AddRouteItem (menu, (r->name () + (rename ? "…" : "")).c_str (), r, rename);
+			}
+		}));
+	}
+}
+
+class RouteName : public BStringView
+{
+public:
+	RouteName (RoutePtr r) : BStringView ("name", r->name ().c_str (), B_WILL_DRAW | B_PULSE_NEEDED), _route (r) {}
+
+	void Pulse () override
+	{
+		if (_route->name () != Text ()) {
+			SetText (_route->name ().c_str ());
+		}
+	}
+
+	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
+
+private:
+	RoutePtr _route;
+};
+
+BStringView*
+NewRouteName (std::shared_ptr<Route> r)
+{
+	return new RouteName (r);
+}
+
+/* ---- pan ------------------------------------------------------------------------ */
+
+void
+PanRoute (std::shared_ptr<Route> r, double azimuth)
+{
+	std::shared_ptr<AutomationControl> pan   = r->pan_azimuth_control ();
+	std::shared_ptr<AutomationControl> width = r->pan_width_control ();
+	if (!pan) {
+		return;
+	}
+	if (!width) {
+		pan->set_value (azimuth, PBD::Controllable::NoGroup);
+		return;
+	}
+	/* A stereo signal at full width has no room to move, and the engine refuses it:
+	 * narrow it towards the edges and widen it again towards the centre. A width that
+	 * leaves room (set in Ardour) stays. */
+	auto   room = [] (double p) { return 2 * std::min (p, 1 - p); };
+	double w    = width->get_value ();
+	bool   full = fabs (w) >= room (pan->get_value ()) - 0.001;
+	double to   = full ? room (azimuth) : std::min (fabs (w), room (azimuth));
+	width->set_value (copysign (std::min (fabs (w), to), w), PBD::Controllable::NoGroup);
+	pan->set_value (azimuth, PBD::Controllable::NoGroup);
+	width->set_value (copysign (to, w), PBD::Controllable::NoGroup);
+}

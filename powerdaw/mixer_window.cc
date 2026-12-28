@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "routing.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -95,7 +96,7 @@ public:
 	{
 		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 
-		_name = new BStringView ("name", route->name ().c_str ());
+		_name = NewRouteName (route);
 		_name->SetFont (be_bold_font);
 		_name->SetAlignment (B_ALIGN_CENTER);
 		_name->SetExplicitMaxSize (BSize (110, B_SIZE_UNSET));
@@ -123,6 +124,7 @@ public:
 		BLayoutBuilder::Group<> (this, B_VERTICAL, B_USE_SMALL_SPACING)
 			.SetInsets (B_USE_SMALL_SPACING)
 			.Add (_name)
+			.Add (NewRoutingView (route))
 			.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
 				.Add (_gain)
@@ -152,6 +154,8 @@ public:
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 	}
 
+	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
+
 	void UserChanged () { _last_user = system_time (); }
 
 	void Sync ()
@@ -170,6 +174,9 @@ public:
 				_gain->SetValue (pos);
 			}
 			std::shared_ptr<AutomationControl> pan = _route->pan_azimuth_control ();
+			if (_pan->IsEnabled () != (pan != NULL)) {
+				_pan->SetEnabled (pan != NULL); // the outputs changed
+			}
 			if (pan) {
 				int32 p = lrint (pan->get_value () * 100);
 				if (p != _pan->Value ()) {
@@ -307,10 +314,12 @@ MixerWindow::MessageReceived (BMessage* msg)
 					c     = s->route ()->gain_control ();
 					value = slider_position_to_gain_with_max (s->gain ()->Value () / 1000.0, 2.0);
 					break;
-				case kMsgMixPan:
-					c     = s->route ()->pan_azimuth_control ();
-					value = s->pan ()->Value () / 100.0;
+				case kMsgMixPan: {
+					std::shared_ptr<Route> r = s->route ();
+					value                    = s->pan ()->Value () / 100.0;
+					RunInApp ([r, value] { PanRoute (r, value); });
 					break;
+				}
 				case kMsgMixMute:
 					c     = s->route ()->mute_control ();
 					value = on == B_CONTROL_ON;

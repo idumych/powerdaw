@@ -3,6 +3,7 @@
  * (transport bar, track headers, timeline). GPL-2.0-or-later, like Ardour.
  */
 #include "app.h"
+#include "routing.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -121,7 +122,7 @@ public:
 		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 		SetExplicitSize (BSize (kHeaderWidth - 1, kRowHeight - 1));
 
-		_name = new BStringView ("name", route->name ().c_str ());
+		_name = NewRouteName (route);
 		_name->SetFont (be_bold_font);
 		_name->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 
@@ -172,6 +173,8 @@ public:
 		StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 	}
+
+	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
 
 	void UserChanged () { _last_user = system_time (); }
 
@@ -249,6 +252,10 @@ public:
 	{
 		_routes = routes;
 		_drag   = DragNone; // its row may be gone
+		if (std::find (_routes.begin (), _routes.end (), _selected_track) == _routes.end ()) {
+			_selected.reset ();
+			_selected_track.reset ();
+		}
 		Invalidate ();
 	}
 
@@ -764,6 +771,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BMenu* track = new BMenu ("Track");
 	track->AddItem (Item ("Add audio track…", kMsgAddAudio, 'T', B_SHIFT_KEY));
 	track->AddItem (Item ("Add MIDI track…", kMsgAddMidi));
+	AddRoutingItems (track, _session);
 	bar->AddItem (track);
 
 	BMenu* transport = new BMenu ("Transport");
@@ -990,6 +998,10 @@ TransportKey (ARDOUR::Session* session, BMessage* msg)
 void
 EditorWindow::DispatchMessage (BMessage* msg, BHandler* handler)
 {
+	/* each thread needs its tempo map before it converts a time; the first draw
+	 * comes before the first pulse */
+	Temporal::TempoMap::fetch ();
+
 	/* keys typed into a text field stay there */
 	if (dynamic_cast<BTextView*> (CurrentFocus ()) == NULL) {
 		if (TransportKey (_session, msg)) {

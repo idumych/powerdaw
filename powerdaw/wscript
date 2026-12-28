@@ -10,6 +10,7 @@ sources = [
         'dialogs.cc',
         'editor_window.cc',
         'mixer_window.cc',
+        'routing.cc',
 ]
 
 def options(opt):
