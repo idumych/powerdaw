@@ -408,7 +408,7 @@ children = [
         'headless',
         'luasession',
         'session_utils',
-        'haiku_ardour',
+        'powerdaw',
         # shared helper binaries (plugin-scanner, exec-wrapper)
         'libs/fst',
         'libs/vfork',
