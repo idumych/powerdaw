@@ -33,8 +33,8 @@
 
 using namespace ARDOUR;
 
-static const char* kSignature    = "application/x-vnd.renku-ardour";
-static const char* kSettingsName = "Ardour_native_settings";
+static const char* kSignature    = "application/x-vnd.renku-powerdaw";
+static const char* kSettingsName = "PowerDAW_settings";
 
 /* ---- event loop -------------------------------------------------------- */
 
@@ -202,7 +202,7 @@ App::AddRecent (const std::string& folder)
 void
 App::Alert (const char* text)
 {
-	BAlert* alert = new BAlert ("Ardour", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	BAlert* alert = new BAlert ("PowerDAW", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
 	alert->Go (NULL);
 }
@@ -249,7 +249,7 @@ void
 App::ReadyToRun ()
 {
 	if (!ARDOUR::init (true, LOCALEDIR, true)) {
-		Alert ("Ardour's engine could not be initialised.");
+		Alert ("The audio engine could not be started.");
 		Quit ();
 		return;
 	}
@@ -413,7 +413,7 @@ App::CloseSession (bool ask)
 	}
 	if (ask && _session->dirty ()) {
 		std::string text = "Save changes to the session \"" + _session->name () + "\" before closing?";
-		BAlert* alert = new BAlert ("Ardour", text.c_str (), "Cancel", "Don't save", "Save",
+		BAlert* alert = new BAlert ("PowerDAW", text.c_str (), "Cancel", "Don't save", "Save",
 		                            B_WIDTH_AS_USUAL, B_OFFSET_SPACING, B_WARNING_ALERT);
 		alert->SetShortcut (0, B_ESCAPE);
 		int32 choice = alert->Go ();
@@ -514,7 +514,7 @@ App::MessageReceived (BMessage* msg)
 		case kMsgOpenSession:
 			if (!_open_panel) {
 				_open_panel = new BFilePanel (B_OPEN_PANEL, NULL, NULL, B_DIRECTORY_NODE, false);
-				_open_panel->Window ()->SetTitle ("Ardour: Open session");
+				_open_panel->Window ()->SetTitle ("PowerDAW: Open session");
 				_open_panel->SetButtonLabel (B_DEFAULT_BUTTON, "Open");
 			}
 			if (!_recent.empty ()) {

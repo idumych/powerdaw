@@ -10,4 +10,4 @@ export VAMP_PATH=@LIBDIR@/vamp
 
 # shortcut: Tracker and Deskbar start the binary without these variables; set
 # them from the app itself (or package it with relative paths) for a real install
-exec @LIBDIR@/Ardour "$@"
+exec @LIBDIR@/PowerDAW "$@"

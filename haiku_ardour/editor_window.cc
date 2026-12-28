@@ -433,7 +433,7 @@ Item (const char* label, uint32 what, char shortcut = 0, uint32 modifiers = 0, B
 }
 
 EditorWindow::EditorWindow (ARDOUR::Session* session)
-	: BWindow (BRect (60, 60, 1100, 640), "Ardour", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
+	: BWindow (BRect (60, 60, 1100, 640), "PowerDAW", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 	, _session (session)
 	, _runner (NULL)
 	, _was_dirty (false)
@@ -535,7 +535,7 @@ void
 EditorWindow::UpdateTitle ()
 {
 	BString title;
-	title.SetToFormat ("%s%s - Ardour", _session->dirty () ? "*" : "", _session->name ().c_str ());
+	title.SetToFormat ("%s%s - PowerDAW", _session->dirty () ? "*" : "", _session->name ().c_str ());
 	SetTitle (title);
 	_was_dirty = _session->dirty ();
 }

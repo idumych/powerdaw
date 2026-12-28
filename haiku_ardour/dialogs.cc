@@ -57,7 +57,7 @@ public:
 }
 
 StartWindow::StartWindow ()
-	: BWindow (BRect (0, 0, 420, 300), "Ardour", B_TITLED_WINDOW,
+	: BWindow (BRect (0, 0, 420, 300), "PowerDAW", B_TITLED_WINDOW,
 	           B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 {
 	_recent = new BListView ("recent");
@@ -147,7 +147,7 @@ NewSessionWindow::NewSessionWindow ()
 {
 	BPath home;
 	find_directory (B_USER_DIRECTORY, &home);
-	home.Append ("Ardour sessions");
+	home.Append ("PowerDAW sessions");
 
 	_name   = new BTextControl ("name", "Name:", "Untitled", NULL);
 	_folder = new BTextControl ("folder", "Folder:", home.Path (), NULL);

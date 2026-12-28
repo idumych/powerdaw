@@ -1,6 +1,6 @@
 /* Resources for the native Renku front end. The icon comes from
  * tools/make-icon.py (icon.rdef), appended by the build. */
-resource app_signature "application/x-vnd.renku-ardour";
+resource app_signature "application/x-vnd.renku-powerdaw";
 
 resource app_flags B_SINGLE_LAUNCH;
 
@@ -10,8 +10,8 @@ resource app_version {
 	minor  = 0,
 	variety = B_APPV_DEVELOPMENT,
 	internal = 0,
-	short_info = "Ardour",
-	long_info = "Ardour digital audio workstation, native Renku front end"
+	short_info = "PowerDAW",
+	long_info = "PowerDAW digital audio workstation for Renku OS, based on Ardour"
 };
 
 resource file_types message {

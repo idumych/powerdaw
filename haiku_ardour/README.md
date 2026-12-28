@@ -1,10 +1,13 @@
-# Native Renku OS front end
+# PowerDAW
 
-A BeAPI front end for Ardour's engine on Renku OS (and Haiku): BWindows, BViews
-and BMenus over libardour, instead of the GTK front end. It's built with the
-rest of Ardour when you configure with `--no-gui` on Haiku/Renku
-(`tools/renku/configure.sh`), and installed as `lib/ardour9/Ardour`, started through
-the `ardour9-native` launcher.
+A native digital audio workstation for Renku OS (and Haiku), built on Ardour's
+engine: BWindows, BViews and BMenus over libardour, instead of Ardour's GTK front
+end. It's built with the rest of the tree when you configure with `--no-gui` on
+Haiku/Renku (`tools/renku/configure.sh`), installed as `lib/ardour9/PowerDAW`, and
+started through the `powerdaw` launcher.
+
+PowerDAW is based on [Ardour](https://ardour.org) (GPL-2.0-or-later) and is under
+the same licence. It is not affiliated with or endorsed by the Ardour project.
 
 The audio backend is chosen by name: `ARDOUR_BACKEND` (default `None (Dummy)`,
 with its `Sine Wave` input), and `ARDOUR_DEVICE` for the device. The Media Kit
@@ -14,7 +17,7 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 
 | Area | State | Notes |
 |---|---|---|
-| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions and window frames kept in `~/config/settings/Ardour_native_settings` |
+| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions and window frames kept in `~/config/settings/PowerDAW_settings` |
 | Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
 | Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet) |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; fixed zoom |

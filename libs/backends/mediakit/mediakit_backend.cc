@@ -36,11 +36,13 @@ static const int n_channels = 2; // shortcut: stereo in and out; ask the card fo
 
 /* The Media Kit talks to the media server through BApplication messaging: headless
  * tools (ardour9-lua) have none, so make one, without running it. */
+static const char* kHeadlessSignature = "application/x-vnd.Ardour-MediaKit";
+
 static BMediaRoster*
 roster ()
 {
 	if (!be_app) {
-		new BApplication ("application/x-vnd.Ardour-MediaKit");
+		new BApplication (kHeadlessSignature);
 	}
 	return BMediaRoster::Roster ();
 }
@@ -206,7 +208,12 @@ MediaKitBackend::_start (bool)
 	engine.reconnect_ports ();
 	_port_change_flag.store (0);
 
-	const std::string node_name = _instance_name.empty () ? std::string (PROGRAM_NAME) : string_compose ("%1 (%2)", PROGRAM_NAME, _instance_name);
+	/* name the node after the app that runs the engine (PowerDAW), else the program */
+	std::string node_name = _instance_name.empty () ? std::string (PROGRAM_NAME) : string_compose ("%1 (%2)", PROGRAM_NAME, _instance_name);
+	app_info ai;
+	if (be_app && be_app->GetAppInfo (&ai) == B_OK && strcmp (ai.signature, kHeadlessSignature) != 0) {
+		node_name = ai.ref.name; // the instance name is always "ardour" here: leave it out
+	}
 	_node = new MediaKitNode (node_name.c_str (), n_channels, n_channels, _samplerate, _samples_per_period,
 	                          std::bind (&MediaKitBackend::cycle, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
 	if (r->RegisterNode (_node) != B_OK) {
