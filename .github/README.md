@@ -3,11 +3,14 @@
 A native digital audio workstation for Renku OS: [Ardour](https://ardour.org)'s engine with a
 BeAPI interface, playing and recording through the Media Kit and routed in Cortex.
 
-![A region moved to another track](../powerdaw/shots/23-moved-to-another-track.png)
+![Audio tracks, a synth track with its notes, and a volume curve](../powerdaw/shots/05-synth-and-automation.png)
 
-**Early work in progress.** It records, plays, edits and mixes audio tracks on Renku OS x86_64 in a
-virtual machine. It hasn't been tested on real hardware or with a real audio input, and there is no
-release yet. [powerdaw/README.md](../powerdaw/README.md) says what works and what doesn't.
+![The mixer](../powerdaw/shots/06-mixer.png)
+
+**Early work in progress.** On Renku OS x86_64 it records and edits audio and MIDI, mixes with buses,
+sends, LV2 and LADSPA plugins and automation, and exports to WAV, FLAC, Ogg and mp3. So far it has
+only run in virtual machines: real hardware, sound card inputs and MIDI devices are untested, and
+there is no release yet. [powerdaw/README.md](../powerdaw/README.md) says what works and what doesn't.
 
 - `powerdaw/`: the native interface
 - `libs/backends/mediakit/`: the Media Kit audio backend
