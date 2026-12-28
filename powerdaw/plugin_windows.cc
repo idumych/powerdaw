@@ -5,6 +5,7 @@
 #include "app.h"
 #include "automation.h"
 #include "plugins.h"
+#include "undo.h"
 #include "windows.h"
 
 #include <Alert.h>
@@ -72,14 +73,6 @@ static const char* kReasonableSynth = "https://community.ardour.org/node/7596";
 static std::vector<BMessenger>                   other_windows;
 static std::map<PluginInsert const*, BMessenger> plugin_windows;
 
-static void
-Warn (const char* text)
-{
-	BAlert* alert = new BAlert ("PowerDAW", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go (NULL);
-}
-
 /* ---- the engine's plugins --------------------------------------------------- */
 
 std::vector<PluginInfoPtr>
@@ -139,7 +132,7 @@ AddPlugin (std::weak_ptr<Route> wr, PluginInfoPtr info)
 		return;
 	}
 	std::shared_ptr<PluginInsert> insert (new PluginInsert (*session, *route, plugin));
-	int rv = route->add_processor (insert, PreFader);
+	int rv = AddPluginStep (route, insert);
 	if (rv == -1 && session->actively_recording ()) {
 		Warn ("Plugins can't be added while recording.");
 		return;
@@ -528,9 +521,9 @@ public:
 
 	void DispatchMessage (BMessage* msg, BHandler* handler) override
 	{
-		/* Space and Home drive the transport here too, except in a text field */
+		/* Space, Home and the session window's shortcuts (Undo) work here too, except in a text field */
 		if (dynamic_cast<BTextView*> (CurrentFocus ()) == NULL && _insert.lock () && App::Get ()->Session ()
-		    && TransportKey (App::Get ()->Session (), msg)) {
+		    && (TransportKey (App::Get ()->Session (), msg) || EditorShortcut (msg))) {
 			return;
 		}
 		BWindow::DispatchMessage (msg, handler);
@@ -561,8 +554,7 @@ public:
 				RunInApp ([=] {
 					std::shared_ptr<PluginInsert> pi = insert.lock ();
 					if (pi) {
-						pi->enable (!bypass);
-						App::Get ()->Session ()->set_dirty (); // the engine doesn't for this
+						BypassStep (pi, bypass);
 					}
 				});
 				break;
@@ -620,9 +612,8 @@ public:
 				std::string uri = msg->GetString ("uri", "");
 				RunInApp ([=] {
 					std::shared_ptr<PluginInsert> pi = insert.lock ();
-					Plugin::PresetRecord const*   r  = pi ? pi->plugin ()->preset_by_uri (uri) : NULL;
-					if (r && !pi->load_preset (*r)) {
-						Warn (("The preset \"" + r->label + "\" could not be loaded.").c_str ());
+					if (pi && !LoadPresetStep (pi, uri)) {
+						Warn ("The preset could not be loaded.");
 					}
 				});
 				break;
@@ -829,13 +820,9 @@ private:
 		std::weak_ptr<PluginInsert> insert = _insert;
 		RunInApp ([=] {
 			std::shared_ptr<PluginInsert> pi = insert.lock ();
-			if (!pi) {
-				return;
+			if (pi) {
+				SetPropertyStep (pi, key, value);
 			}
-			for (uint32_t i = 0; i < pi->get_count (); ++i) {
-				pi->plugin (i)->set_property (key, value);
-			}
-			pi->plugin ()->announce_property_values ();
 		});
 	}
 

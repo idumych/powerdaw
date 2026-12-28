@@ -316,9 +316,11 @@ public:
 	 * @param proc processor to remove
 	 * @param err error report (index where removal vailed, channel-count why it failed) may be nil
 	 * @param need_process_lock if locking is required (set to true, unless called from RT context with lock)
+	 * @param keep true if the caller holds on to the processor and may add it again (to undo the removal);
+	 *  it must call its drop_references() when it finally lets go of it
 	 * @returns 0 on success
 	 */
-	int remove_processor (std::shared_ptr<Processor> proc, ProcessorStreams* err = 0, bool need_process_lock = true);
+	int remove_processor (std::shared_ptr<Processor> proc, ProcessorStreams* err = 0, bool need_process_lock = true, bool keep = false);
 	/** replace plugin/processor with another
 	 *
 	 * @param old processor to remove

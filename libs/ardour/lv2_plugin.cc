@@ -2390,6 +2390,8 @@ LV2Plugin::set_state(const XMLNode& node, int version)
 		set_state_dir (template_dir);
 	}
 
+	const unsigned int newest_state = _state_version;
+
 	_state_version = 0;
 	std::string state_dir;
 	if (node.get_property("state-dir", state_dir) != 0) {
@@ -2409,6 +2411,14 @@ LV2Plugin::set_state(const XMLNode& node, int version)
 		lilv_state_restore(state, _impl->instance, NULL, NULL, 0, NULL);
 		lilv_state_free(_impl->state);
 		_impl->state = state;
+	}
+
+	if (_state_version < newest_state) {
+		/* back to an earlier state (undo): a saved session may use the later
+		 * directories, so don't write to them again */
+		_state_version = newest_state;
+		lilv_state_free (_impl->state);
+		_impl->state = NULL;
 	}
 
 	if (!_plugin_state_dir.empty ()) {

@@ -1469,7 +1469,8 @@ EditorWindow::MessageReceived (BMessage* msg)
 				std::shared_ptr<AutomationControl> mute = h->route ()->mute_control ();
 				RunInApp ([mute, on] { SetAutomated (mute, on); });
 			} else if (msg->what == kMsgTrackSolo) {
-				SetControl (h->route ()->solo_control (), on);
+				std::shared_ptr<AutomationControl> solo = h->route ()->solo_control ();
+				RunInApp ([solo, on] { SetAutomated (solo, on); });
 			} else if (msg->what == kMsgTrackGain) {
 				SetControl (h->route ()->gain_control (), slider_position_to_gain_with_max (h->gain ()->Value () / 1000.0, 2.0));
 			}

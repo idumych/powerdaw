@@ -1494,7 +1494,7 @@ Route::is_internal_processor (std::shared_ptr<Processor> p) const
 }
 
 int
-Route::remove_processor (std::shared_ptr<Processor> processor, ProcessorStreams* err, bool need_process_lock)
+Route::remove_processor (std::shared_ptr<Processor> processor, ProcessorStreams* err, bool need_process_lock, bool keep)
 {
 	if (need_process_lock && _disk_writer && _disk_writer->record_enabled () && _session.actively_recording ()) {
 		return -1;
@@ -1601,7 +1601,9 @@ Route::remove_processor (std::shared_ptr<Processor> processor, ProcessorStreams*
 	}
 
 	reset_instrument_info ();
-	processor->drop_references ();
+	if (!keep) {
+		processor->drop_references ();
+	}
 	processors_changed (RouteProcessorChange (routing_processor_removed ? RouteProcessorChange::SendReturnChange : RouteProcessorChange::GeneralChange, false)); /* EMIT SIGNAL */
 	set_processor_positions ();
 

@@ -107,6 +107,17 @@ UndoTransaction::empty () const
 	return actions.empty ();
 }
 
+bool
+UndoTransaction::can_save () const
+{
+	for (auto const& c : actions) {
+		if (!c->can_save ()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void
 UndoTransaction::clear ()
 {
@@ -366,7 +377,9 @@ UndoHistory::get_state (int32_t depth)
 		/* everything */
 
 		for (list<UndoTransaction*>::iterator it = UndoList.begin (); it != UndoList.end (); ++it) {
-			node->add_child_nocopy ((*it)->get_state ());
+			if ((*it)->can_save ()) {
+				node->add_child_nocopy ((*it)->get_state ());
+			}
 		}
 
 	} else {
@@ -374,8 +387,11 @@ UndoHistory::get_state (int32_t depth)
 
 		list<UndoTransaction*> in_order;
 
-		for (list<UndoTransaction*>::reverse_iterator it = UndoList.rbegin (); it != UndoList.rend () && depth; ++it, depth--) {
-			in_order.push_front (*it);
+		for (list<UndoTransaction*>::reverse_iterator it = UndoList.rbegin (); it != UndoList.rend () && depth; ++it) {
+			if ((*it)->can_save ()) {
+				in_order.push_front (*it);
+				depth--;
+			}
 		}
 
 		for (list<UndoTransaction*>::iterator it = in_order.begin (); it != in_order.end (); it++) {

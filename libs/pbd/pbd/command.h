@@ -51,6 +51,12 @@ public:
 		return false;
 	}
 
+	/** @return false if get_state() can't describe this command: it is left out
+	 *  of a saved history, with the transaction it is in */
+	virtual bool can_save () const {
+		return true;
+	}
+
 protected:
 	Command() {}
 	Command(const std::string& name) : _name(name) {}

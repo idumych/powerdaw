@@ -563,11 +563,10 @@ Plugin::set_state (const XMLNode& node, int /*version*/)
 	}
 	if (r) {
 		_last_preset = *r;
-		node.get_property (X_("parameter-changed-since-last-preset"), _parameter_changed_since_last_preset); // XXX
 	} else {
-		_last_preset.uri = "";
-		_last_preset.valid = false;
+		_last_preset = PresetRecord ();
 	}
+	node.get_property (X_("parameter-changed-since-last-preset"), _parameter_changed_since_last_preset); // XXX
 	return 0;
 }
 

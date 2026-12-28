@@ -48,6 +48,7 @@ public:
 
 	void clear ();
 	bool empty () const;
+	bool can_save () const;
 	bool clearing () const {
 		return _clearing;
 	}

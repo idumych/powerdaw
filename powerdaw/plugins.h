@@ -16,6 +16,9 @@ class BButton;
 class BPopUpMenu;
 class ProcessorListView;
 
+/* an alert with an OK button; doesn't wait for it */
+void Warn (const char* text);
+
 /* the LV2 and LADSPA plugins the engine found, by name, without the hidden ones */
 std::vector<std::shared_ptr<ARDOUR::PluginInfo> > KnownPlugins (bool instruments_only);
 

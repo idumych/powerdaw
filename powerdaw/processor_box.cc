@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "plugins.h"
+#include "undo.h"
 
 #include <Alert.h>
 #include <Button.h>
@@ -49,7 +50,7 @@ VisibleProcessors (std::shared_ptr<Route> route)
 	return out;
 }
 
-static void
+void
 Warn (const char* text)
 {
 	BAlert* alert = new BAlert ("PowerDAW", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
@@ -67,14 +68,7 @@ Move (WeakRoute wr, WeakProcessor what, WeakProcessor before)
 		if (!route || !p) {
 			return;
 		}
-		Route::ProcessorList order;
-		for (auto const& i : VisibleProcessors (route)) {
-			if (i != p) {
-				order.push_back (i);
-			}
-		}
-		order.insert (std::find (order.begin (), order.end (), before.lock ()), p);
-		if (route->reorder_processors (order) != 0) {
+		if (!MoveProcessorStep (route, p, before.lock ())) {
 			Warn ("The plugin can't be moved there: its inputs and outputs don't fit its new neighbours.");
 		}
 	});
@@ -86,8 +80,7 @@ SetBypass (WeakProcessor what, bool bypass)
 	RunInApp ([=] {
 		ProcessorPtr p = what.lock ();
 		if (p) {
-			p->enable (!bypass);
-			App::Get ()->Session ()->set_dirty (); // the engine doesn't for this
+			BypassStep (p, bypass);
 		}
 	});
 }
@@ -318,7 +311,12 @@ public:
 					RunInApp ([=] {
 						std::shared_ptr<Route> route = wr.lock ();
 						ProcessorPtr           p     = wp.lock ();
-						if (route && p && route->remove_processor (p) != 0) {
+						if (!route || !p) {
+							return;
+						}
+						std::shared_ptr<PluginInsert> insert = std::dynamic_pointer_cast<PluginInsert> (p);
+						/* sends can't be undone: the bus at their other end keeps track of them */
+						if ((insert ? RemovePluginStep (route, insert) : route->remove_processor (p)) != 0) {
 							Warn ("The plugin couldn't be removed. Stop recording first.");
 						}
 					});

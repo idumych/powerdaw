@@ -5,6 +5,7 @@
 #include "automation.h"
 #include "app.h"
 #include "routing.h"
+#include "undo.h"
 
 #include <LayoutBuilder.h>
 #include <MenuField.h>
@@ -43,9 +44,11 @@ static const struct {
 /* ---- touching ------------------------------------------------------------- */
 
 /* The engine makes undo steps for what it records while rolling, but not for a control
- * touched while stopped, which writes a point at the playhead: that one is ours.
+ * touched while stopped, which writes a point at the playhead: that one is ours, and so
+ * is the change of a control that isn't automated.
  * Only used on the app thread; there is one pointer, so one touch at a time. */
-static XMLNode* before_touch = NULL;
+static XMLNode*                     before_touch = NULL;
+static std::unique_ptr<ControlStep> step;
 
 static void
 StartTouch (WeakControl w)
@@ -56,17 +59,19 @@ StartTouch (WeakControl w)
 	}
 	delete before_touch;
 	before_touch = NULL;
-	if (c->alist () && c->alist ()->touch_enabled () && !c->session ().transport_rolling ()) {
+	step.reset (new ControlStep (c));
+	if (c->alist () && (c->alist ()->touch_enabled () || c->automation_state () == Write) && !c->session ().transport_rolling ()) {
 		before_touch = &c->alist ()->get_state ();
 	}
 	c->start_touch (timepos_t (c->session ().transport_sample ()));
 }
 
 static void
-StopTouch (WeakControl w)
+StopTouch (WeakControl w, double const* value = NULL)
 {
 	XMLNode* before = before_touch;
 	before_touch    = NULL;
+	std::unique_ptr<ControlStep> done (step.release ());
 	ControlPtr c       = w.lock ();
 	Session*   session = App::Get ()->Session ();
 	if (!c || !session) {
@@ -74,6 +79,9 @@ StopTouch (WeakControl w)
 		return;
 	}
 	c->stop_touch (timepos_t (session->transport_sample ()));
+	if (done) {
+		done->Done (value);
+	}
 	if (!before) {
 		return;
 	}
@@ -93,7 +101,7 @@ SetAutomated (ControlPtr c, double value)
 {
 	StartTouch (c);
 	c->set_value (value, PBD::Controllable::NoGroup);
-	StopTouch (c);
+	StopTouch (c, &value);
 }
 
 TouchSlider::~TouchSlider ()
@@ -282,14 +290,26 @@ AutomationLane::Show (WeakControl control, std::string const& name)
 	_control  = control;
 	_name     = name;
 	_selected = _dragging = false;
+	_plugins.reset ();
 }
 
 ControlPtr
 AutomationLane::control ()
 {
 	std::shared_ptr<Route> r = route ();
-	if (_control.expired () && r) {
+	if (!r) {
+		return _control.lock ();
+	}
+	auto here = [&r] (ControlPtr c) { return c && r->automation_control_recurse (c->id ()) == c; };
+	ControlPtr chosen = _plugins.lock ();
+	if (here (chosen)) {
+		Show (chosen, std::string (_plugins_name)); // undo brought the plugin back
+	} else if (!here (_control.lock ())) {
+		WeakControl gone = _control;
+		std::string name = _name;
 		Show (r->gain_control (), "Gain"); // the plugin was removed
+		_plugins      = gone;
+		_plugins_name = name;
 	}
 	return _control.lock ();
 }

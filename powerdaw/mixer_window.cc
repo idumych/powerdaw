@@ -373,6 +373,8 @@ MixerWindow::MessageReceived (BMessage* msg)
 				case kMsgMixSolo:
 					c     = s->route ()->solo_control ();
 					value = on == B_CONTROL_ON;
+					RunInApp ([c, value] { SetAutomated (c, value); });
+					c.reset ();
 					break;
 			}
 			if (c) {
