@@ -40,6 +40,7 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 	, _running (false)
 	, _start_time (0)
 	, _frames (0)
+	, _skip_lost_time (false)
 	, _late (0)
 	, _sent (0)
 	, _send_failed (0)
@@ -147,9 +148,15 @@ MediaKitNode::find_output (const media_source& s)
 void
 MediaKitNode::NodeRegistered ()
 {
-	SetPriority (suggest_thread_priority (B_AUDIO_PLAYBACK));
+	set_real_time (true);
 	SetEventLatency (processing_latency ());
 	Run ();
+}
+
+void
+MediaKitNode::set_real_time (bool yn)
+{
+	SetPriority (yn ? suggest_thread_priority (B_AUDIO_PLAYBACK) : B_NORMAL_PRIORITY);
 }
 
 status_t
@@ -191,6 +198,11 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 		run_cycle (event->event_time);
 		if (_running) {
 			_frames += _period;
+			if (_skip_lost_time) {
+				_skip_lost_time = false;
+				const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
+				_start_time += std::max ((bigtime_t) 0, behind);
+			}
 			media_timed_event next (_start_time + (bigtime_t) (1e6 * _frames / _rate), BTimedEventQueue::B_HANDLE_BUFFER);
 			EventQueue ()->AddEvent (next);
 		}

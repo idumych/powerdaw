@@ -40,6 +40,10 @@ public:
 	media_output output (int32_t i) const { return _outs[i].out; }
 	media_input  input (int32_t i) const { return _ins[i].in; }
 	uint32_t late_count () const { return _late; }
+	/* from the cycle: when it took longer than its period, go on from now instead of catching up */
+	void skip_lost_time () { _skip_lost_time = true; }
+	/* from the cycle: a CPU-bound batch (export) doesn't belong at a real-time priority */
+	void set_real_time (bool);
 	std::string stats () const; // buffers sent / failed, peak level sent, for the log
 	bigtime_t processing_latency () const;
 	bigtime_t event_latency () const { return EventLatency (); }
@@ -119,6 +123,7 @@ private:
 	bool      _running;
 	bigtime_t _start_time;
 	int64_t   _frames;
+	bool      _skip_lost_time;
 	uint32_t  _late;
 	uint32_t  _sent;
 	uint32_t  _send_failed;

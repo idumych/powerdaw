@@ -339,8 +339,7 @@ MediaKitBackend::stop ()
 int
 MediaKitBackend::freewheel (bool onoff)
 {
-	/* shortcut: freewheeling (export) runs at real-time speed, paced by the node; run extra cycles per event to export faster */
-	_freewheeling = onoff;
+	_freewheeling = onoff; // cycle () picks it up, in the node's thread
 	return 0;
 }
 
@@ -542,6 +541,11 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	if (_freewheeling != _freewheel) {
 		_freewheel = _freewheeling;
 		engine.freewheel_callback (_freewheel);
+		_node->set_real_time (!_freewheel);
+	}
+
+	if (_freewheel) {
+		return freewheel_cycles (out, n, t0);
 	}
 
 	for (size_t i = 0; i < _system_inputs.size () && i < (size_t) n_channels; ++i) {
@@ -567,15 +571,47 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 		engine.Xrun ();
 	}
 
-	if (!_freewheel) {
-		_dsp_load_calc.set_max_time (_samplerate, n);
-		_dsp_load_calc.set_start_timestamp_us (t0);
-		_dsp_load_calc.set_stop_timestamp_us (system_time ());
-		_dsp_load = _dsp_load_calc.get_dsp_load_unbound ();
-	} else {
-		_dsp_load = 1.0f;
-	}
+	_dsp_load_calc.set_max_time (_samplerate, n);
+	_dsp_load_calc.set_start_timestamp_us (t0);
+	_dsp_load_calc.set_stop_timestamp_us (system_time ());
+	_dsp_load = _dsp_load_calc.get_dsp_load_unbound ();
 
+	port_changes ();
+	return true;
+}
+
+/* Export: run engine cycles for one period of real time, then return to the node,
+ * which sends silence and serves its messages before the next batch. */
+bool
+MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
+{
+	const int64_t until = t0 + (int64_t) (1e6 * n / _samplerate);
+	for (size_t i = 0; i < _system_inputs.size (); ++i) {
+		memset (std::dynamic_pointer_cast<MediaKitAudioPort> (_system_inputs[i])->buffer (), 0, n * sizeof (float));
+	}
+	do {
+		_cycle_start_us = system_time ();
+		if (engine.process_callback (n)) {
+			return false;
+		}
+		_processed_samples += n;
+		port_changes ();
+	} while (_running && _freewheeling && system_time () < until);
+
+	for (size_t i = 0; i < (size_t) n_channels; ++i) {
+		memset (out[i], 0, n * sizeof (float));
+	}
+	/* a cycle can take longer than a period (it waits for the disk): that's no xrun here */
+	_node->skip_lost_time ();
+	_reported_late = _node->late_count ();
+	_dsp_load = 1.0f;
+	return true;
+}
+
+/* in the node's thread, after a cycle */
+void
+MediaKitBackend::port_changes ()
+{
 	bool connections_changed = false;
 	bool ports_changed = false;
 	if (!pthread_mutex_trylock (&_port_callback_mutex)) {
@@ -600,7 +636,6 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 		engine.latency_callback (false);
 		engine.latency_callback (true);
 	}
-	return true;
 }
 
 /* ---- port ---- */
