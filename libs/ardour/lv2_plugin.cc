@@ -3966,6 +3966,14 @@ LV2PluginInfo::discover (std::function <void (std::string const&, PluginScanLogE
 		cb (uri, PluginScanLogEntry::OK, string_compose (_("URI: %1"), uri), true);
 		cb (uri, PluginScanLogEntry::OK, string_compose (_("Bundle: %1"), lilv_node_as_uri (lilv_plugin_get_bundle_uri (p))), false);
 
+		/* installed since _world was loaded (this is a rescan): it can't be loaded again as a
+		 * whole while plugins in use point into it, and LV2PluginInfo::load() looks there */
+		if (!lilv_plugins_get_by_uri (lilv_world_get_all_plugins (_world.world), pun)) {
+			LilvNode* bundle = lilv_new_uri (_world.world, lilv_node_as_uri (lilv_plugin_get_bundle_uri (p)));
+			lilv_world_load_bundle (_world.world, bundle);
+			lilv_node_free (bundle);
+		}
+
 		LV2PluginInfoPtr info(new LV2PluginInfo(lilv_node_as_string(pun)));
 
 		LilvNode* name = lilv_plugin_get_name(p);

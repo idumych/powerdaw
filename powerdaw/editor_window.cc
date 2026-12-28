@@ -3,6 +3,7 @@
  * (transport bar, track headers, timeline). GPL-2.0-or-later, like Ardour.
  */
 #include "app.h"
+#include "automation.h"
 #include "routing.h"
 #include "midi.h"
 #include "windows.h"
@@ -66,6 +67,7 @@ enum {
 	kMsgTrackMute  = 'Kmut',
 	kMsgTrackSolo  = 'Ksol',
 	kMsgTrackGain  = 'Kgai',
+	kMsgTrackLane  = 'Klan',
 	kMsgScroll     = 'Hscr',
 	kMsgUndo       = 'Eund',
 	kMsgRedo       = 'Ered',
@@ -116,7 +118,7 @@ SetControl (std::shared_ptr<PBD::Controllable> c, double value)
 class TrackHeader : public BView
 {
 public:
-	TrackHeader (std::shared_ptr<Route> route, int32 index, BHandler* target)
+	TrackHeader (std::shared_ptr<Route> route, int32 index, bool lane, BHandler* target)
 		: BView ("track_header", B_WILL_DRAW)
 		, _route (route)
 		, _track (std::dynamic_pointer_cast<Track> (route))
@@ -132,11 +134,14 @@ public:
 		_rec  = Toggle ("rec", "Record", kMsgTrackRec, index);
 		_mute = Toggle ("mute", "Mute", kMsgTrackMute, index);
 		_solo = Toggle ("solo", "Solo", kMsgTrackSolo, index);
+		_lane = Toggle ("lane", "Automation", kMsgTrackLane, index);
 		_rec->SetEnabled (_track != NULL);
+		Set (_lane, lane);
 
 		BMessage* gain = new BMessage (kMsgTrackGain);
 		gain->AddInt32 ("index", index);
-		_gain = new BSlider ("gain", NULL, gain, 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
+		_gain = new TouchSlider ("gain", NULL, gain, 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
+		_gain->SetControl (route->gain_control ());
 		_gain->SetModificationMessage (new BMessage (*gain));
 		_gain->SetExplicitMinSize (BSize (110, B_SIZE_UNSET));
 		_gain->SetToolTip ("Gain");
@@ -152,11 +157,13 @@ public:
 				.Add (_rec)
 				.Add (_mute)
 				.Add (_solo)
+				.Add (_lane)
 			.End ();
 
 		_targets.push_back (_rec);
 		_targets.push_back (_mute);
 		_targets.push_back (_solo);
+		_targets.push_back (_lane);
 		_targets.push_back (_gain);
 		_target = target;
 		Sync ();
@@ -214,6 +221,8 @@ private:
 		BButton* b = new BButton (name, label, m);
 		b->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 		b->SetFont (be_plain_font);
+		/* four in a row: narrower than a button wants to be */
+		b->SetExplicitSize (BSize (ceilf (be_plain_font->StringWidth (label)) + 12, B_SIZE_UNSET));
 		return b;
 	}
 
@@ -230,11 +239,14 @@ private:
 	BButton*               _rec;
 	BButton*               _mute;
 	BButton*               _solo;
-	BSlider*               _gain;
+	BButton*               _lane;
+	TouchSlider*           _gain;
 	std::vector<BControl*> _targets;
 	BHandler*              _target;
 	bigtime_t              _last_user;
 };
+
+typedef std::vector<std::shared_ptr<AutomationLane> > LaneVector;
 
 /* ---- timeline ----------------------------------------------------------------- */
 
@@ -251,9 +263,12 @@ public:
 		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
 	}
 
-	void SetRoutes (RouteVector const& routes)
+	/* lanes: for each route, its automation lane or NULL */
+	void SetRoutes (RouteVector const& routes, LaneVector const& lanes)
 	{
 		_routes = routes;
+		_lanes  = lanes;
+		_lane   = NULL;
 		_drag   = DragNone; // its row may be gone
 		if (std::find (_routes.begin (), _routes.end (), _selected_track) == _routes.end ()) {
 			_selected.reset ();
@@ -276,13 +291,65 @@ public:
 		}
 		return first;
 	}
-	void ClearSelection () { _selected.reset (); _selected_track.reset (); Invalidate (); }
+	void ClearSelection ()
+	{
+		_selected.reset ();
+		_selected_track.reset ();
+		for (auto const& l : _lanes) {
+			if (l) {
+				l->ClearSelection ();
+			}
+		}
+		Invalidate ();
+	}
 
+	/* a row is the track with its automation lane, if that is shown */
+	float RowHeight (size_t i) const { return kRowHeight + (_lanes[i] ? kLaneHeight : 0); }
+	/* in view coordinates; the end of the last one for i = number of rows */
+	float RowTop (size_t i) const
+	{
+		float y = kRulerHeight - _vscroll;
+		for (size_t n = 0; n < i; ++n) {
+			y += RowHeight (n);
+		}
+		return y;
+	}
 	/* the row at y, or -1 */
 	int RowAt (float y) const
 	{
-		int i = (int)floorf ((y - kRulerHeight + _vscroll) / kRowHeight);
-		return i >= 0 && i < (int)_routes.size () ? i : -1;
+		for (size_t i = 0; i < _routes.size (); ++i) {
+			if (y >= RowTop (i) && y < RowTop (i + 1)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+	/* the lane at y, or NULL */
+	std::shared_ptr<AutomationLane> LaneAt (float y, BRect& frame) const
+	{
+		int i = y < kRulerHeight ? -1 : RowAt (y);
+		if (i < 0 || !_lanes[i] || y < RowTop (i) + kRowHeight) {
+			return NULL;
+		}
+		frame = LaneFrame (i);
+		return _lanes[i];
+	}
+	BRect LaneFrame (size_t i) const
+	{
+		float y = RowTop (i) + kRowHeight;
+		return BRect (Bounds ().left, y, Bounds ().right, y + kLaneHeight - 1);
+	}
+	TimeScale Scale () const { return { _pps / (double)_session->nominal_sample_rate (), _scroll }; }
+
+	/* deletes the selected automation point; false if there is none */
+	bool DeletePoint ()
+	{
+		for (auto const& l : _lanes) {
+			if (l && l->DeletePoint ()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/* select the region with this ID, wherever it is now */
@@ -309,7 +376,7 @@ public:
 	bool RegionAt (BPoint where, std::shared_ptr<Region>& reg, std::shared_ptr<Track>& track) const
 	{
 		int i = RowAt (where.y);
-		if (where.y < kRulerHeight || i < 0) {
+		if (where.y < kRulerHeight || i < 0 || where.y >= RowTop (i) + kRowHeight) {
 			return false;
 		}
 		track = std::dynamic_pointer_cast<Track> (_routes[i]);
@@ -332,7 +399,7 @@ public:
 	float PixelsPerSec () const { return _pps; }
 	void  SetVScroll (float y) { _vscroll = y; Invalidate (); }
 	float VScroll () const { return _vscroll; }
-	float ContentHeight () const { return _routes.size () * kRowHeight; }
+	float ContentHeight () const { return RowTop (_routes.size ()) - RowTop (0); }
 
 	/* zoom by factor, keeping the time under anchor_x (view coordinates) in place;
 	 * returns the new scroll offset */
@@ -373,6 +440,9 @@ public:
 	uint64 RegionSignature () const
 	{
 		uint64 sig = _routes.size ();
+		for (auto const& l : _lanes) {
+			sig = sig * 31 + (l ? l->Signature () : 0);
+		}
 		for (auto const& r : _routes) {
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
 			if (t && t->playlist ()) {
@@ -409,12 +479,15 @@ public:
 		BRegion below (BRect (b.left, kRulerHeight, b.right, b.bottom));
 		ConstrainClippingRegion (&below);
 		float y = kRulerHeight - _vscroll;
-		for (size_t i = 0; i < _routes.size (); ++i, y += kRowHeight) {
+		for (size_t i = 0; i < _routes.size (); y += RowHeight (i++)) {
 			BRect row (b.left, y, b.right, y + kRowHeight - 1);
 			SetHighColor (i % 2 ? tint_color (base, 1.04) : base);
 			FillRect (row & update);
 			SetHighColor (line);
 			StrokeLine (row.LeftBottom (), row.RightBottom ());
+			if (_lanes[i]) {
+				_lanes[i]->Draw (this, LaneFrame (i), update, Scale ());
+			}
 
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
 			if (!t || !t->playlist ()) {
@@ -432,7 +505,7 @@ public:
 			FillRect (BRect (b.left, y, b.right, b.bottom) & update);
 		}
 		if (_drag != DragNone && _selected) { // above every row it's dragged over
-			DrawRegion (_selected, kRulerHeight - _vscroll + _drag_row * kRowHeight, update);
+			DrawRegion (_selected, RowTop (_drag_row), update);
 		}
 		PopState ();
 
@@ -566,7 +639,18 @@ public:
 		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
 			_row = RowAt (where.y);
 		}
+		BRect                           frame;
+		std::shared_ptr<AutomationLane> lane = LaneAt (where.y, frame);
+		if (lane) {
+			ClearSelection ();
+			if (lane->MouseDown (where, frame, Scale (), clicks)) {
+				_lane = lane;
+				SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+				return;
+			}
+		}
 		if (RegionAt (where, reg, track)) {
+			ClearSelection ();
 			if (clicks == 2 && reg->data_type () == DataType::MIDI) {
 				ARDOUR::Session* session = _session;
 				RunInApp ([session, track, reg] { OpenPianoRoll (session, track, reg); });
@@ -587,7 +671,7 @@ public:
 		if (_selected) {
 			ClearSelection ();
 		}
-		if (clicks == 2 && where.y >= kRulerHeight && RowAt (where.y) >= 0) {
+		if (clicks == 2 && !lane && where.y >= kRulerHeight && RowAt (where.y) >= 0) {
 			std::shared_ptr<Track> to      = std::dynamic_pointer_cast<Track> (_routes[_row]);
 			samplepos_t            at      = Sample (where.x);
 			ARDOUR::Session*       session = _session;
@@ -625,6 +709,11 @@ public:
 
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
 	{
+		if (_lane) {
+			_lane->MouseMoved (where, LaneFrame (std::find (_lanes.begin (), _lanes.end (), _lane) - _lanes.begin ()), Scale ());
+			Invalidate ();
+			return;
+		}
 		if (_drag == DragNone) {
 			std::shared_ptr<Region> reg;
 			std::shared_ptr<Track>  track;
@@ -653,6 +742,12 @@ public:
 
 	void MouseUp (BPoint where) override
 	{
+		if (_lane) {
+			MouseMoved (where, B_INSIDE_VIEW, NULL);
+			_lane->MouseUp ();
+			_lane = NULL;
+			return;
+		}
 		if (_drag == DragNone) {
 			return;
 		}
@@ -744,6 +839,8 @@ private:
 
 	ARDOUR::Session*        _session;
 	RouteVector             _routes;
+	LaneVector              _lanes;
+	std::shared_ptr<AutomationLane> _lane; // a point in it is being dragged
 	float                   _scroll;
 	float                   _playhead_x;
 	std::shared_ptr<Region> _selected;
@@ -897,6 +994,11 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 		ResizeTo (saved.Width (), saved.Height ());
 	}
 
+	for (auto const& r : SortedRoutes (_session, false)) {
+		if (AutomationLane::IsAutomated (r)) {
+			_lanes[r] = std::make_shared<AutomationLane> (r);
+		}
+	}
 	RebuildTracks ();
 	UpdateTitle ();
 	BMessage pulse (kMsgPulse);
@@ -925,16 +1027,32 @@ EditorWindow::RebuildTracks ()
 		delete h;
 	}
 	_header_views.clear ();
+	for (LaneHeader* h : _lane_views) {
+		h->RemoveSelf ();
+		delete h;
+	}
+	_lane_views.clear ();
 	_routes = SortedRoutes (_session, false);
+	std::map<std::shared_ptr<Route>, std::shared_ptr<AutomationLane> > shown;
+	LaneVector lanes;
 	int32 index = 0;
+	int32 place = 0;
 	for (auto const& r : _routes) {
-		TrackHeader* h = new TrackHeader (r, index, this);
+		std::shared_ptr<AutomationLane> lane = _lanes[r];
+		TrackHeader* h = new TrackHeader (r, index, lane != NULL, this);
 		/* after the ruler strut, before the glue */
-		_headers->AddView (index, h);
+		_headers->AddView (place++, h);
 		_header_views.push_back (h);
+		lanes.push_back (lane);
+		if (lane) {
+			shown[r] = lane;
+			_lane_views.push_back (new LaneHeader (lane, kHeaderWidth));
+			_headers->AddView (place++, _lane_views.back ());
+		}
 		++index;
 	}
-	_timeline->SetRoutes (_routes);
+	_lanes.swap (shown); // without those of removed tracks
+	_timeline->SetRoutes (_routes, lanes);
 }
 
 void
@@ -946,6 +1064,9 @@ EditorWindow::Pulse ()
 		RebuildTracks ();
 	}
 	for (TrackHeader* h : _header_views) {
+		h->Sync ();
+	}
+	for (LaneHeader* h : _lane_views) {
 		h->Sync ();
 	}
 
@@ -1123,6 +1244,9 @@ EditorWindow::MessageReceived (BMessage* msg)
 			break;
 
 		case kMsgDelete: {
+			if (_timeline->DeletePoint ()) {
+				break;
+			}
 			std::shared_ptr<Region> reg   = _timeline->Selected ();
 			std::shared_ptr<Track>  track = _timeline->SelectedTrack ();
 			if (!reg || !track) {
@@ -1238,6 +1362,17 @@ EditorWindow::MessageReceived (BMessage* msg)
 			});
 			break;
 
+		case kMsgTrackLane: {
+			size_t index = msg->GetInt32 ("index", -1);
+			if (index < _routes.size ()) {
+				std::shared_ptr<Route>           r    = _routes[index];
+				std::shared_ptr<AutomationLane>& lane = _lanes[r];
+				lane = lane ? NULL : std::make_shared<AutomationLane> (r);
+				RebuildTracks ();
+			}
+			break;
+		}
+
 		case kMsgAddAudio:
 		case kMsgAddMidi:
 			(new AddTrackWindow (this, _session, msg->what == kMsgAddMidi))->Show ();
@@ -1261,7 +1396,8 @@ EditorWindow::MessageReceived (BMessage* msg)
 			if (msg->what == kMsgTrackRec && h->track ()) {
 				SetControl (h->track ()->rec_enable_control (), on);
 			} else if (msg->what == kMsgTrackMute) {
-				SetControl (h->route ()->mute_control (), on);
+				std::shared_ptr<AutomationControl> mute = h->route ()->mute_control ();
+				RunInApp ([mute, on] { SetAutomated (mute, on); });
 			} else if (msg->what == kMsgTrackSolo) {
 				SetControl (h->route ()->solo_control (), on);
 			} else if (msg->what == kMsgTrackGain) {
