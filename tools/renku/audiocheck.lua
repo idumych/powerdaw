@@ -134,7 +134,7 @@ for i, t in ipairs (tracks) do
 	local r = newest (t)
 	if r then
 		local a, position = samples (r)
-		local list, good, level = {}, {}, 0
+		local list, good, level, sure = {}, {}, 0, 0
 		for k, at in ipairs (starts) do
 			local best, where, sq = 0, 0, 0
 			for lag = from, to do
@@ -155,15 +155,16 @@ for i, t in ipairs (tracks) do
 			for j = 1, n do local x = a[at + where - position + j] or 0 sq = sq + x * x end
 			local match = sq > 0 and math.abs (best) / math.sqrt (sq * energy) or 0 -- 1: the very same sound
 			list[k] = string.format ("%+d (%.0f%% alike)", where, 100 * match)
-			if match > 0.5 then
+			if match > 0.3 then -- noise alone stayed under 0.2 in a simulation; a room's echo lowers it
+				sure = sure + (match > 0.6 and 1 or 0)
 				good[#good + 1] = where
 				level = math.max (level, math.abs (best) / energy)
 			end
 		end
 		table.sort (good)
-		if #good >= 3 then
+		local spread = #good > 0 and good[#good] - good[1] or 0
+		if #good >= 3 and (sure >= 3 or spread < rate * 0.005) then
 			heard = true
-			local spread = good[#good] - good[1]
 			say (string.format ("input %d: heard the chirps %s from where they were played, at %s", i, ms (good[(#good + 1) // 2]), db (level * 0.25)))
 			if spread > rate * 0.002 then
 				say (string.format ("input %d: PROBLEM: not all by the same distance, they are up to %s apart", i, ms (spread)))
