@@ -96,6 +96,8 @@ private:
 	BGroupLayout*    _headers;
 	TimelineView*    _timeline;
 	BScrollBar*      _hscroll;
+	BScrollBar*      _vscroll;
+	BView*           _header_group;
 	std::vector<TrackHeader*> _header_views;
 	RouteVector      _routes;
 	bool             _was_dirty;

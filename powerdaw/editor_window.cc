@@ -14,6 +14,7 @@
 #include <MessageRunner.h>
 #include <Region.h>
 #include <ScrollBar.h>
+#include <ScrollView.h>
 #include <Slider.h>
 #include <SpaceLayoutItem.h>
 #include <StringView.h>
@@ -66,6 +67,7 @@ enum {
 	kMsgDelete     = 'Edel',
 	kMsgZoomIn     = 'Vzin',
 	kMsgZoomOut    = 'Vzou',
+	kMsgVWheel     = 'Vwhl',
 };
 
 RouteVector
@@ -249,7 +251,7 @@ public:
 	/* the topmost region under a point, and its track */
 	bool RegionAt (BPoint where, std::shared_ptr<Region>& reg, std::shared_ptr<Track>& track) const
 	{
-		int i = (int)floorf ((where.y - kRulerHeight) / kRowHeight);
+		int i = (int)floorf ((where.y - kRulerHeight + _vscroll) / kRowHeight);
 		if (where.y < kRulerHeight || i < 0 || i >= (int)_routes.size ()) {
 			return false;
 		}
@@ -271,6 +273,9 @@ public:
 	float Scroll () const { return _scroll; }
 
 	float PixelsPerSec () const { return _pps; }
+	void  SetVScroll (float y) { _vscroll = y; Invalidate (); }
+	float VScroll () const { return _vscroll; }
+	float ContentHeight () const { return _routes.size () * kRowHeight; }
 
 	/* zoom by factor, keeping the time under anchor_x (view coordinates) in place;
 	 * returns the new scroll offset */
@@ -341,46 +346,11 @@ public:
 		rgb_color base = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
 		rgb_color line = tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT);
 
-		/* ruler */
-		BRect ruler (b.left, 0, b.right, kRulerHeight - 1);
-		SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
-		FillRect (ruler & update);
-		SetHighUIColor (B_PANEL_TEXT_COLOR);
-		SetFont (be_plain_font);
-		SetFontSize (be_plain_font->Size () * 0.85);
-		/* minor ticks at least 14 px apart, a label every 5 (room for "0:00.00") */
-		static const double steps[] = { 0.01, 0.02, 0.1, 0.2, 1, 2, 6, 12, 60, 120, 600 };
-		double step = steps[sizeof (steps) / sizeof (steps[0]) - 1];
-		for (double st : steps) {
-			if (st * _pps >= 14) {
-				step = st;
-				break;
-			}
-		}
-		for (long n = std::max (0L, (long)(_scroll / _pps / step)); ; ++n) {
-			float x = n * step * _pps - _scroll;
-			if (x > b.right) {
-				break;
-			}
-			bool major = n % 5 == 0;
-			StrokeLine (BPoint (x, kRulerHeight - (major ? 9 : 4)), BPoint (x, kRulerHeight - 1));
-			if (major) {
-				double  t = n * step;
-				int     m = (int)(t / 60);
-				BString label;
-				if (step < 0.2) {
-					label.SetToFormat ("%d:%05.2f", m, t - m * 60);
-				} else {
-					label.SetToFormat ("%d:%02d", m, (int)(t - m * 60 + 0.5));
-				}
-				DrawString (label, BPoint (x + 3, kRulerHeight - 8));
-			}
-		}
-		SetHighColor (line);
-		StrokeLine (BPoint (b.left, kRulerHeight - 1), BPoint (b.right, kRulerHeight - 1));
-
 		/* rows and regions */
-		float y = kRulerHeight;
+		PushState ();
+		BRegion below (BRect (b.left, kRulerHeight, b.right, b.bottom));
+		ConstrainClippingRegion (&below);
+		float y = kRulerHeight - _vscroll;
 		for (size_t i = 0; i < _routes.size (); ++i, y += kRowHeight) {
 			BRect row (b.left, y, b.right, y + kRowHeight - 1);
 			SetHighColor (i % 2 ? tint_color (base, 1.04) : base);
@@ -428,6 +398,46 @@ public:
 			SetHighColor (tint_color (base, B_DARKEN_1_TINT));
 			FillRect (BRect (b.left, y, b.right, b.bottom) & update);
 		}
+		PopState ();
+
+
+		/* ruler */
+		BRect ruler (b.left, 0, b.right, kRulerHeight - 1);
+		SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
+		FillRect (ruler & update);
+		SetHighUIColor (B_PANEL_TEXT_COLOR);
+		SetFont (be_plain_font);
+		SetFontSize (be_plain_font->Size () * 0.85);
+		/* minor ticks at least 14 px apart, a label every 5 (room for "0:00.00") */
+		static const double steps[] = { 0.01, 0.02, 0.1, 0.2, 1, 2, 6, 12, 60, 120, 600 };
+		double step = steps[sizeof (steps) / sizeof (steps[0]) - 1];
+		for (double st : steps) {
+			if (st * _pps >= 14) {
+				step = st;
+				break;
+			}
+		}
+		for (long n = std::max (0L, (long)(_scroll / _pps / step)); ; ++n) {
+			float x = n * step * _pps - _scroll;
+			if (x > b.right) {
+				break;
+			}
+			bool major = n % 5 == 0;
+			StrokeLine (BPoint (x, kRulerHeight - (major ? 9 : 4)), BPoint (x, kRulerHeight - 1));
+			if (major) {
+				double  t = n * step;
+				int     m = (int)(t / 60);
+				BString label;
+				if (step < 0.2) {
+					label.SetToFormat ("%d:%05.2f", m, t - m * 60);
+				} else {
+					label.SetToFormat ("%d:%02d", m, (int)(t - m * 60 + 0.5));
+				}
+				DrawString (label, BPoint (x + 3, kRulerHeight - 8));
+			}
+		}
+		SetHighColor (line);
+		StrokeLine (BPoint (b.left, kRulerHeight - 1), BPoint (b.right, kRulerHeight - 1));
 
 		/* loop range on the ruler */
 		Location* loop = _session->locations ()->auto_loop_location ();
@@ -505,6 +515,12 @@ public:
 			Window ()->PostMessage (&zoom);
 			return;
 		}
+		if (msg->what == B_MOUSE_WHEEL_CHANGED && msg->FindFloat ("be:wheel_delta_y", &dy) == B_OK && dy != 0) {
+			BMessage wheel (kMsgVWheel);
+			wheel.AddFloat ("dy", dy);
+			Window ()->PostMessage (&wheel);
+			return;
+		}
 		BView::MessageReceived (msg);
 	}
 
@@ -551,6 +567,7 @@ private:
 	float                   _drag_from = 0;
 	float                   _drag_dx   = 0;
 	float                   _pps       = kDefaultPixelsPerSec;
+	float                   _vscroll   = 0;
 };
 
 /* ---- editor window ------------------------------------------------------- */
@@ -635,11 +652,14 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	_hscroll  = new BScrollBar ("hscroll", NULL, 0, 1000, B_HORIZONTAL);
 
 	BGroupView* headers = new BGroupView (B_VERTICAL, 0);
-	_headers = headers->GroupLayout ();
-	headers->SetExplicitMaxSize (BSize (kHeaderWidth, B_SIZE_UNLIMITED));
-	headers->SetExplicitMinSize (BSize (kHeaderWidth, B_SIZE_UNSET));
-	_headers->AddItem (BSpaceLayoutItem::CreateVerticalStrut (kRulerHeight));
+	_headers      = headers->GroupLayout ();
+	_header_group = headers;
 	_headers->AddItem (BSpaceLayoutItem::CreateGlue ());
+	/* the headers scroll with the timeline's rows: no bars of their own */
+	BScrollView* header_scroll = new BScrollView ("headers", headers, 0, false, false, B_NO_BORDER);
+	header_scroll->SetExplicitMaxSize (BSize (kHeaderWidth, B_SIZE_UNLIMITED));
+	header_scroll->SetExplicitMinSize (BSize (kHeaderWidth, 0));
+	_vscroll = new BScrollBar ("vscroll", NULL, 0, 0, B_VERTICAL);
 
 	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
 		.Add (bar)
@@ -655,10 +675,19 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 			.AddGlue ()
 		.End ()
 		.AddGroup (B_HORIZONTAL, 0)
-			.Add (headers)
+			.AddGroup (B_VERTICAL, 0)
+				.AddStrut (kRulerHeight)
+				.Add (header_scroll)
+				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
+			.End ()
 			.AddGroup (B_VERTICAL, 0)
 				.Add (_timeline)
 				.Add (_hscroll)
+			.End ()
+			.AddGroup (B_VERTICAL, 0)
+				.AddStrut (kRulerHeight)
+				.Add (_vscroll)
+				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 			.End ()
 		.End ();
 
@@ -702,7 +731,7 @@ EditorWindow::RebuildTracks ()
 	for (auto const& r : _routes) {
 		TrackHeader* h = new TrackHeader (r, index, this);
 		/* after the ruler strut, before the glue */
-		_headers->AddView (index + 1, h);
+		_headers->AddView (index, h);
 		_header_views.push_back (h);
 		++index;
 	}
@@ -755,6 +784,16 @@ EditorWindow::Pulse ()
 	if (rolling && (x > _hscroll->Value () + visible * 0.9 || x < _hscroll->Value ())) {
 		_hscroll->SetValue (x - visible * 0.1);
 	}
+	float vvisible = _timeline->Bounds ().Height () - kRulerHeight;
+	float vrange   = std::max (0.f, _timeline->ContentHeight () - vvisible);
+	_vscroll->SetRange (0, vrange);
+	_vscroll->SetProportion (_timeline->ContentHeight () > 0 ? std::min (1.f, vvisible / _timeline->ContentHeight ()) : 1.f);
+	_vscroll->SetSteps (kRowHeight / 2, std::max (kRowHeight, vvisible - kRowHeight));
+	if (_vscroll->Value () != _timeline->VScroll ()) {
+		_timeline->SetVScroll (_vscroll->Value ());
+		_header_group->ScrollTo (0, _vscroll->Value ());
+	}
+
 	if (_hscroll->Value () != _timeline->Scroll ()) {
 		_timeline->SetScroll (_hscroll->Value ());
 	} else if (_session->actively_recording () || _timeline->RegionSignature () != _region_signature) {
@@ -850,6 +889,15 @@ EditorWindow::MessageReceived (BMessage* msg)
 			_hscroll->SetProportion (std::min (1.f, visible / width));
 			_hscroll->SetValue (scroll);
 			_timeline->SetScroll (_hscroll->Value ());
+			break;
+		}
+
+		case kMsgVWheel: {
+			float dy = 0;
+			msg->FindFloat ("dy", &dy);
+			_vscroll->SetValue (_vscroll->Value () + dy * kRowHeight / 2);
+			_timeline->SetVScroll (_vscroll->Value ());
+			_header_group->ScrollTo (0, _vscroll->Value ());
 			break;
 		}
 
