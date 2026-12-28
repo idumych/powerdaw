@@ -51,8 +51,11 @@ limit () {
 
 # folders and files of the user, and serial numbers, stay out
 private () {
-	sed -e 's/\x1b\[[0-9;]*m//g' -e 's|/boot/home/config/non-packaged|<non-packaged>|g' \
-	    -e "s|/boot/home/[^\"':;,)]*|<a path in home>|g" -e '/Serial Number/d'
+	# paths outside the system hold names of files and folders: blank them. The three
+	# places of the system lose their / first, to be left alone.
+	sed -e 's/\x1b\[[0-9;]*m//g' -e '/Serial Number/d' -e 's|/boot/home/config/non-packaged|<non-packaged>|g' \
+	    -e 's|/boot/system|\x01boot/system|g' -e 's|/dev/|\x01dev/|g' -e 's|/packages/|\x01packages/|g' \
+	    -e "s#\(^\|[^A-Za-z0-9_.>/\x01]\)/[A-Za-z0-9_][^\"':;,)>]*#\1<a path>#g" -e 's|\x01|/|g'
 }
 
 title () {
@@ -67,7 +70,8 @@ title () {
 	echo "the system and of PowerDAW, the processor and memory, sound cards and USB sound and MIDI"
 	echo "devices with their settings, the lines about sound in the system log, PowerDAW's crash"
 	echo "reports, and the figures of a sound test. It holds no recordings, no serial numbers and"
-	echo "nothing about the network, and paths in your home folder are blanked out."
+	echo "nothing about the network. Names of files and folders are blanked out, but a message can"
+	echo "name a track or a session."
 } > "$out" || { echo "Can't write to $desk" >&2; exit 1; }
 
 title "System"
@@ -109,7 +113,7 @@ else
 fi
 
 title "System log"
-limit 10 sh -c 'cat /var/log/syslog.1 /var/log/syslog 2>/dev/null | grep -a "PowerDAW" | grep -avE "sshd|AUTH" | tail -80'
+limit 10 sh -c 'cat /var/log/syslog.1 /var/log/syslog 2>/dev/null | grep -a "PowerDAW" | grep -avE "sshd|AUTH|encoder is not available" | tail -80'
 echo "
 Since the last start of the computer:" >> "$out"
 # the kernel starts its part with a "Welcome to kernel debugger output!"
