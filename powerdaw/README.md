@@ -28,7 +28,10 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 | Editor: editing | Works | Click selects a region, drag moves it along its track, S splits at the playhead (the selected region, else all under it), Delete removes it; Edit ▸ Undo/Redo (Alt+Z, Alt+Shift+Z) |
 | Package | Works | `sh powerdaw/tools/build-hpkg.sh` on Renku x86_64 makes `powerdaw-0.1.0-1-x86_64.hpkg` (apps/PowerDAW, Deskbar entry, the `ardour9-*` tools; requires worked out from the binaries). Installed with `pkgman` on a clean Renku VM, it pulled in its 27 dependencies, recorded headless and from the app |
 | Trimming, moving between tracks | Works | Drag a region's edge to trim it (it stops at the end of the recorded audio), drag it up or down to another track of the same type; both undo |
-| Not started | — | Plugins and their windows, routing, export, MIDI editing |
+| MIDI: regions | Works | Double-click an empty place in a MIDI track, or Track ▸ Add MIDI region at the playhead: up to four bars from the start of the bar. The boxes show the notes. The left edge can be dragged to an earlier bar: the notes stay where they are in time |
+| MIDI: piano roll | Works | Double-click a MIDI region, or Edit ▸ Open piano roll (Alt+Shift+P). Double-click adds a note (keep dragging for a longer one), click or Shift+click or a dragged frame selects, drag moves, the right edge resizes, Delete removes; arrow keys move by a semitone (Shift: an octave) or a grid step; a Velocity slider; snapping from bars to 1/32, triplets and off, with bar and beat lines from the tempo map. Alt+Z undoes. The keys at the left sound through the track. Not there yet: copy and paste, controllers, following the playhead |
+| MIDI: keyboards and synths | Works | With the Media Kit backend, every published Midi Kit producer and consumer is a MIDI port, also when it appears later. New MIDI tracks listen to the first keyboard. A looped-back track is recorded within one MIDI tick (0.26 ms) of where it was played. Tested with programs that publish endpoints, not with a real device; a device that comes back must be connected again |
+| Not started | — | Plugins and their windows, routing, export |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
 QEMU's pointer and keyboard): create a session, add two tracks, arm them, record
