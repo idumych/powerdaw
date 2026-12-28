@@ -195,6 +195,18 @@ SimpleExport::run_export ()
 			for (auto const& fn : fns) {
 				fn->filename->set_folder (_folder);
 				fn->filename->set_timespan (ts.front ()->timespans->front ());
+			}
+		}
+		/* this also adds the format to the file names, if several formats share an extension */
+		auto warnings = _manager->get_warnings ();
+		if (!warnings->errors.empty ()) {
+			for (auto const& e : warnings->errors) {
+				error << e << endmsg;
+			}
+			return false;
+		}
+		for (auto const& fm : fms) {
+			for (auto const& fn : fns) {
 				info << string_compose (_("Exporting: '%1'"), fn->filename->get_path (fm->format)) << endmsg;
 			}
 		}

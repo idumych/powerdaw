@@ -55,8 +55,10 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 	, _outbuf (n_out, std::vector<float> (period, 0.f))
 	, _running (false)
 	, _start_time (0)
+	, _cycle_time (0)
 	, _frames (0)
 	, _freewheel (false)
+	, _catching_up (false)
 	, _late (0)
 	, _sent (0)
 	, _send_failed (0)
@@ -81,7 +83,8 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 		in.skew = 0;
 		_ins.push_back (in);
 	}
-	for (int i = 0; i <= n_out; ++i) { // the last one is the stereo pair
+	/* after the mono outputs: the stereo pair, then all channels if there are more */
+	for (int i = 0; i <= n_out + (n_out > 2 ? 1 : 0); ++i) {
 		if (i < n_out) {
 			_out_ptr.push_back (&_outbuf[i][0]);
 		}
@@ -90,11 +93,13 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 		o.out.source.port = ControlPort ();
 		o.out.source.id = i;
 		o.out.destination = media_destination::null;
-		o.out.format = output_format (i < n_out ? 1 : 2);
+		o.out.format = output_format (i < n_out ? 1 : i == n_out ? 2 : n_out);
 		if (i < n_out) {
 			snprintf (o.out.name, sizeof (o.out.name), "out %d", i + 1);
-		} else {
+		} else if (i == n_out) {
 			snprintf (o.out.name, sizeof (o.out.name), "out 1+2");
+		} else {
+			snprintf (o.out.name, sizeof (o.out.name), "out 1-%d", n_out);
 		}
 		o.enabled = true;
 		o.group = NULL;
@@ -187,6 +192,7 @@ MediaKitNode::reset_inputs ()
 	for (int i = 0; i < _n_in; ++i) {
 		std::fill (_ring[i].begin (), _ring[i].end (), 0.f);
 		_ins[i].anchored = false;
+		_ins[i].skew = 0;
 	}
 	_read = _frames - playback_latency () - _capture_latency;
 	_late_inputs = 0;
@@ -214,6 +220,13 @@ MediaKitNode::NodeRegistered ()
 void
 MediaKitNode::set_freewheel (bool yn)
 {
+	if (_freewheel && !yn) {
+		/* The time lost in each batch left small gaps between our buffers. The system mixer
+		 * takes gaps below a tenth of a buffer for jitter and closes them, so by now it plays
+		 * us too early, up to where its output breaks up. A gap this long makes it look at
+		 * the time stamps again. */
+		_start_time += processing_latency ();
+	}
 	_freewheel = yn;
 	SetPriority (yn ? B_NORMAL_PRIORITY : suggest_thread_priority (B_AUDIO_PLAYBACK));
 	reset_inputs ();
@@ -253,9 +266,12 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 		if (!_running) {
 			break;
 		}
-		if (lateness > processing_latency ()) {
-			++_late; // woke up more than one period late: the engine reports an xrun
+		/* woke up more than one period late: the engine reports an xrun. One for all the
+		 * cycles it takes to catch up. */
+		if (lateness > processing_latency () && !_catching_up) {
+			++_late;
 		}
+		_catching_up = lateness > processing_latency ();
 		run_cycle (event->event_time);
 		if (_running) {
 			_frames += _period;
@@ -275,6 +291,7 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 void
 MediaKitNode::run_cycle (bigtime_t when)
 {
+	_cycle_time = TimeSource ()->RealTimeFor (when, EventLatency ());
 	/* The input that belongs to this cycle, by the time it was captured at: the engine
 	 * moves recordings back by both latencies, onto what was heard at that time. */
 	const int64_t from = _frames - playback_latency () - _capture_latency;
@@ -329,9 +346,13 @@ MediaKitNode::send (Out& o, bigtime_t when)
 	h->size_used = size;
 	h->time_source = TimeSource ()->ID ();
 	h->start_time = when;
-	if (SendBuffer (b, o.out.source, o.out.destination) != B_OK) {
+	const status_t err = SendBuffer (b, o.out.source, o.out.destination);
+	if (err != B_OK) {
 		b->Recycle ();
 		++_send_failed;
+		if (err == B_BAD_PORT_ID) { // its program is gone without a word: free the output
+			Disconnect (o.out.source, o.out.destination);
+		}
 	} else {
 		++_sent;
 	}
@@ -478,7 +499,9 @@ MediaKitNode::Disconnect (const media_source& what, const media_destination& whe
 void
 MediaKitNode::LateNoticeReceived (const media_source&, bigtime_t, bigtime_t)
 {
-	++_late;
+	if (!_catching_up) {
+		++_late;
+	}
 }
 
 void
@@ -557,7 +580,7 @@ MediaKitNode::BufferReceived (BBuffer* buffer)
 		buffer->Recycle ();
 		return;
 	}
-	if (_freewheel) { // the engine doesn't record then
+	if (!_running || _freewheel) { // the engine doesn't record then
 		buffer->Recycle ();
 		return;
 	}
@@ -575,7 +598,7 @@ MediaKitNode::BufferReceived (BBuffer* buffer)
 	 * that far off; follow it with a variable resampler if such a card is used */
 	double stamp = (buffer->Header ()->start_time - _start_time) * (double) _rate / 1e6;
 	if (std::fabs (stamp + in.skew - _read) > half) {
-		in.skew = _read + _period - stamp; // no useful time stamp: take it as it arrives
+		in.skew = _read + (int64_t) _period - stamp; // no useful time stamp: take it as it arrives
 	}
 	stamp += in.skew;
 	if (!in.anchored || std::fabs (stamp - (in.anchor + in.received * ratio)) > max_jitter * _rate) {
