@@ -4970,6 +4970,12 @@ Session::restore_history (string snapshot_name)
 				}
 			}
 
+			if (ut->empty ()) {
+				/* what it changed is gone, e.g. the automation of a removed plugin */
+				delete ut;
+				continue;
+			}
+
 			_history.add (ut);
 		}
 
