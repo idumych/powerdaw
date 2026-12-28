@@ -153,6 +153,7 @@ class LIBARDOUR_API ExportHandler : public ExportElementFactory, public sigc::tr
 	std::atomic<int> _timespan_thread_active;
 	pthread_mutex_t  _timespan_mutex;
 	pthread_cond_t   _timespan_cond;
+	bool             _timespan_finished; // protected by _timespan_mutex
 
 	int  start_timespan ();
 	int  process_timespan (samplecnt_t samples);

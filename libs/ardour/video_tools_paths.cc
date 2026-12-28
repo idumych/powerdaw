@@ -178,6 +178,12 @@ ArdourVideoToolPaths::transcoder_exe (std::string &ffmpeg_exe, std::string &ffpr
 	if (find_file (Searchpath(Glib::getenv("PATH")), X_("ffmpeg_harvid"), ff_file_path)) {
 		_ffmpeg_exe = ff_file_path;
 	}
+#ifdef __HAIKU__
+	/* no harvid package there: use the system's ffmpeg (package ffmpeg6_tools) */
+	else if (find_file (Searchpath(Glib::getenv("PATH")), X_("ffmpeg"), ff_file_path)) {
+		_ffmpeg_exe = ff_file_path;
+	}
+#endif
 #ifdef PLATFORM_WINDOWS
 	else if (PBD::windows_query_registry ("Software\\" PROGRAM_NAME "\\v" PROGRAM_VERSION "\\video", "Install_Dir", reg))
 	{
@@ -206,6 +212,11 @@ ArdourVideoToolPaths::transcoder_exe (std::string &ffmpeg_exe, std::string &ffpr
 	if (find_file (Searchpath(Glib::getenv("PATH")), X_("ffprobe_harvid"), ff_file_path)) {
 		_ffprobe_exe = ff_file_path;
 	}
+#ifdef __HAIKU__
+	else if (find_file (Searchpath(Glib::getenv("PATH")), X_("ffprobe"), ff_file_path)) {
+		_ffprobe_exe = ff_file_path;
+	}
+#endif
 #ifdef PLATFORM_WINDOWS
 	if (Glib::file_test(_ffprobe_exe, Glib::FILE_TEST_EXISTS)) {
 		;
