@@ -173,7 +173,11 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 		} else if (_loop_location) {
 			_capture_start_sample = _loop_location->start_sample ();
 			if (_last_possibly_recording & transport_rolling) {
-				_accumulated_capture_offset = _playback_offset + transport_sample - _session.transport_sample (); // + rec_offset;
+				/* Enabled while looping. transport_sample is already ahead by
+				 * the playback latency. run() adds what is left of the latency
+				 * if this is the start of the loop. */
+				const samplecnt_t latency = _alignment_style == ExistingMaterial ? _capture_offset + _playback_offset : 0;
+				_accumulated_capture_offset = std::max<samplecnt_t> (0, std::min (transport_sample - _capture_start_sample.value (), latency));
 			}
 
 		} else {
@@ -700,8 +704,9 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				*/
 				const samplecnt_t loop_offset = _num_captured_loops.load () * loop_length.samples();
 				const samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
-				if (event_time < 0 || event_time < _first_recordable_sample) {
-					/* Event out of range, skip */
+				if (event_time < 0 || event_time < _capture_start_sample.value ()) {
+					/* Event out of range, skip. (_first_recordable_sample includes
+					 * the latency that event_time has been compensated for) */
 					continue;
 				}
 
