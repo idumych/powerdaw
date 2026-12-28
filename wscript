@@ -1445,6 +1445,8 @@ int main () { __int128 x = 0; return 0; }
             backends += ['alsa']
         if sys.platform == 'darwin':
             backends += ['coreaudio']
+        if re.search ("haiku", sys.platform) is not None:
+            backends += ['mediakit']
         if Options.options.dist_target == 'mingw' or Options.options.dist_target == 'msvc':
             backends += ['portaudio']
 
@@ -1458,6 +1460,7 @@ int main () { __int128 x = 0; return 0; }
     conf.env['BUILD_PABACKEND'] = any('portaudio' in b for b in backends)
     conf.env['BUILD_CORECRAPPITA'] = any('coreaudio' in b for b in backends)
     conf.env['BUILD_PULSEAUDIO'] = any('pulseaudio' in b for b in backends)
+    conf.env['BUILD_MEDIAKIT'] = any('mediakit' in b for b in backends)
 
     if backends == [''] or not (
                conf.env['BUILD_JACKBACKEND']
@@ -1490,6 +1493,9 @@ int main () { __int128 x = 0; return 0; }
 
     if re.search ("linux", sys.platform) is None and conf.env['BUILD_PULSEAUDIO']:
         conf.fatal("PulseAudio Backend is only available on Linux")
+
+    if re.search ("haiku", sys.platform) is None and conf.env['BUILD_MEDIAKIT']:
+        conf.fatal("Media Kit Backend is only available on Haiku/Renku")
 
     if conf.env['BUILD_PULSEAUDIO'] and not conf.is_defined('HAVE_PULSEAUDIO'):
         conf.fatal("PulseAudio Backend requires libpulse-dev")
@@ -1606,6 +1612,7 @@ const char* const ardour_config_info = "\\n\\
     write_config_text('CoreAudio/Midi Backend',conf.env['BUILD_CORECRAPPITA'])
     write_config_text('ALSA Backend',          conf.env['BUILD_ALSABACKEND'])
     write_config_text('Dummy backend',         conf.env['BUILD_DUMMYBACKEND'])
+    write_config_text('Media Kit backend',     conf.env['BUILD_MEDIAKIT'])
     write_config_text('JACK Backend',          conf.env['BUILD_JACKBACKEND'])
     write_config_text('PulseAudio Backend',    conf.env['BUILD_PULSEAUDIO'])
     config_text.write("\\n\\\n")
