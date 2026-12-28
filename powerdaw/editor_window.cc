@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "fades.h"
 #include "routing.h"
 #include "midi.h"
 #include "windows.h"
@@ -102,6 +103,17 @@ SortedRoutes (ARDOUR::Session* session, bool with_master)
 	if (with_master && master) {
 		out.push_back (master);
 	}
+	return out;
+}
+
+/* a track's regions as the engine stacks them: the last one is on top */
+static RegionList
+RegionsByLayer (std::shared_ptr<Playlist> const& pl)
+{
+	RegionList out (*pl->region_list ());
+	out.sort ([] (std::shared_ptr<Region> const& a, std::shared_ptr<Region> const& b) {
+		return a->layer () < b->layer (); // stable: by position within a layer
+	});
 	return out;
 }
 
@@ -385,8 +397,8 @@ public:
 			return false;
 		}
 		samplepos_t s = Sample (where.x);
-		std::shared_ptr<RegionList> regions = track->playlist ()->region_list ();
-		for (auto it = regions->rbegin (); it != regions->rend (); ++it) {
+		RegionList  regions = RegionsByLayer (track->playlist ());
+		for (auto it = regions.rbegin (); it != regions.rend (); ++it) {
 			if (s >= (*it)->position_sample () && s < (*it)->position_sample () + (*it)->length_samples ()) {
 				reg = *it;
 				return true;
@@ -449,7 +461,7 @@ public:
 			if (t && t->playlist ()) {
 				std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
 				for (auto const& reg : *regions) {
-					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + NotesSignature (reg);
+					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + reg->layer () * 13 + NotesSignature (reg) + FadeSignature (reg);
 				}
 			}
 		}
@@ -494,8 +506,7 @@ public:
 			if (!t || !t->playlist ()) {
 				continue;
 			}
-			std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
-			for (auto const& reg : *regions) {
+			for (auto const& reg : RegionsByLayer (t->playlist ())) {
 				if (_drag == DragNone || reg != _selected) {
 					DrawRegion (reg, y, update);
 				}
@@ -565,12 +576,24 @@ public:
 		StrokeLine (BPoint (playhead, 0), BPoint (playhead, b.bottom));
 	}
 
+	/* a region's box in the row starting at y */
+	BRect RegionFrame (std::shared_ptr<Region> const& reg, float y) const
+	{
+		return BRect (X (reg->position_sample ()), y + 3,
+		              X (reg->position_sample () + reg->length_samples ()) - 1, y + kRowHeight - 5);
+	}
+
+	/* the fade handle under a point of a region */
+	FadeEnd FadeHandle (BPoint where, std::shared_ptr<Region> const& reg) const
+	{
+		return FadeHandleAt (reg, RegionFrame (reg, RowTop (RowAt (where.y))), Scale ().pixels_per_sample, where);
+	}
+
 	/* one region in the row starting at y, shown as the current drag would leave it */
 	void DrawRegion (std::shared_ptr<Region> const& reg, float y, BRect update)
 	{
 		bool  sel = reg == _selected;
-		BRect r (X (reg->position_sample ()), y + 3,
-		         X (reg->position_sample () + reg->length_samples ()) - 1, y + kRowHeight - 5);
+		BRect r    = RegionFrame (reg, y);
 		BRect wave = r; // the untrimmed region: trimming doesn't move the audio
 		if (sel && _drag == DragMove) {
 			r.OffsetBy (_drag_dx, 0);
@@ -593,6 +616,7 @@ public:
 		StrokeRoundRect (r, 3, 3);
 		DrawWaveform (reg, wave, r & update);
 		DrawRegionNotes (this, reg, wave, r & update, _pps / _session->nominal_sample_rate ());
+		DrawFades (this, reg, r, update, Scale ().pixels_per_sample, sel && _drag == DragFade ? _fade : FadeNone, _fade_length);
 		if (sel) {
 			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
 			SetPenSize (2);
@@ -603,7 +627,7 @@ public:
 		PushState ();
 		BRegion clip (r.InsetByCopy (2, 0));
 		ConstrainClippingRegion (&clip);
-		DrawString (reg->name ().c_str (), BPoint (r.left + 4, r.top + 13));
+		DrawString (reg->name ().c_str (), BPoint (r.left + (HasFadeHandles (reg, r) ? 18 : 4), r.top + 13));
 		PopState ();
 	}
 
@@ -667,11 +691,18 @@ public:
 				RunInApp ([session, track, reg] { OpenPianoRoll (session, track, reg); });
 				return;
 			}
-			/* click selects a region; dragging an edge trims it, dragging the
-			 * rest moves it along its track or to another one */
+			/* click selects a region; dragging an edge trims it, a handle at the top
+			 * sets a fade, dragging the rest moves it along its track or to another one */
 			_selected       = reg;
 			_selected_track = track;
-			_drag           = DragAt (where, reg);
+			_fade           = FadeHandle (where, reg);
+			if ((Window ()->CurrentMessage ()->GetInt32 ("buttons", 0) & B_SECONDARY_MOUSE_BUTTON) && reg->data_type () == DataType::AUDIO) {
+				Invalidate ();
+				FadeMenu (this, where, _session, reg, _fade);
+				return;
+			}
+			_drag           = _fade != FadeNone ? DragFade : DragAt (where, reg);
+			_fade_length    = FadeLength (reg, _fade);
 			_drag_from      = where.x;
 			_drag_dx        = 0;
 			_drag_row       = RowAt (where.y);
@@ -728,11 +759,23 @@ public:
 		if (_drag == DragNone) {
 			std::shared_ptr<Region> reg;
 			std::shared_ptr<Track>  track;
-			bool edge = RegionAt (where, reg, track) && DragAt (where, reg) != DragMove;
+			bool edge = RegionAt (where, reg, track) && (DragAt (where, reg) != DragMove || FadeHandle (where, reg) != FadeNone);
 			if (edge != _edge_cursor) {
 				_edge_cursor = edge;
 				BCursor cursor (edge ? B_CURSOR_ID_RESIZE_EAST_WEST : B_CURSOR_ID_SYSTEM_DEFAULT);
 				SetViewCursor (&cursor);
+			}
+			return;
+		}
+		if (_drag == DragFade) {
+			samplecnt_t length = FadeLength (_selected, _fade);
+			if (fabsf (where.x - _drag_from) >= 2) {
+				samplepos_t by = llrint ((where.x - _drag_from) / Scale ().pixels_per_sample);
+				length         = FadeLimit (_selected, _fade, length + (_fade == FadeIn ? by : -by));
+			}
+			if (length != _fade_length) {
+				_fade_length = length;
+				Invalidate ();
 			}
 			return;
 		}
@@ -773,6 +816,14 @@ public:
 		std::shared_ptr<Track>  from    = _selected_track;
 		std::shared_ptr<Track>  to      = std::dynamic_pointer_cast<Track> (_routes[_drag_row]);
 		ARDOUR::Session*        session = _session;
+		if (drag == DragFade) {
+			FadeEnd     end    = _fade;
+			samplecnt_t length = _fade_length;
+			if (length != FadeLength (reg, end)) {
+				RunInApp ([session, reg, end, length] { SetFadeLength (session, reg, end, length); });
+			}
+			return;
+		}
 		if (drag == DragMove && to && to != from) {
 			/* a copy goes to the other track, so undo finds the original untouched */
 			_selected.reset ();
@@ -780,15 +831,11 @@ public:
 			BMessenger me (this);
 			RunInApp ([session, reg, from, to, by, me] {
 				std::shared_ptr<Playlist> a = from->playlist (), b = to->playlist ();
-				session->begin_reversible_command ("move region");
-				a->clear_changes ();
-				b->clear_changes ();
-				std::shared_ptr<Region> copy = RegionFactory::create (reg, true, false);
-				b->add_region (copy, timepos_t (reg->position_sample () + by));
-				a->remove_region (reg);
-				session->add_stateful_diff_command (a);
-				session->add_stateful_diff_command (b);
-				session->commit_reversible_command ();
+				std::shared_ptr<Region>   copy = RegionFactory::create (reg, true, false);
+				EditPlaylists (session, "move region", { a, b }, [reg, copy, a, b, by] {
+					b->add_region (copy, timepos_t (reg->position_sample () + by));
+					a->remove_region (reg);
+				});
 				BMessage select (kMsgSelect);
 				select.AddString ("id", copy->id ().to_s ().c_str ());
 				me.SendMessage (&select);
@@ -798,25 +845,24 @@ public:
 		if (by == 0) {
 			return; // a click only selects
 		}
-		RunInApp ([session, reg, drag, by] {
-			session->begin_reversible_command (drag == DragMove ? "move region" : "trim region");
-			reg->clear_changes ();
-			samplepos_t start = reg->position_sample ();
-			if (drag == DragMove) {
-				reg->set_position (timepos_t (start + by));
-			} else if (drag == DragStart) {
-				reg->trim_front (timepos_t (start + by));
-				FixNegativeStart (session, reg);
-			} else {
-				reg->trim_end (timepos_t (start + reg->length_samples () + by));
-			}
-			session->add_stateful_diff_command (reg);
-			session->commit_reversible_command ();
+		RunInApp ([session, reg, from, drag, by] {
+			EditPlaylists (session, drag == DragMove ? "move region" : "trim region", { from->playlist () }, [session, reg, drag, by] {
+				samplepos_t start = reg->position_sample ();
+				if (drag == DragMove) {
+					reg->set_position (timepos_t (start + by));
+					RaiseIfHidden (reg);
+				} else if (drag == DragStart) {
+					reg->trim_front (timepos_t (start + by));
+					FixNegativeStart (session, reg);
+				} else {
+					reg->trim_end (timepos_t (start + reg->length_samples () + by));
+				}
+			});
 		});
 	}
 
 private:
-	enum DragKind { DragNone, DragMove, DragStart, DragEnd };
+	enum DragKind { DragNone, DragMove, DragStart, DragEnd, DragFade };
 
 	/* what dragging from here does: the outer 6 pixels trim, if there's room to grab the middle */
 	DragKind DragAt (BPoint where, std::shared_ptr<Region> const& reg) const
@@ -858,6 +904,8 @@ private:
 	std::shared_ptr<Track>  _selected_track;
 	DragKind                _drag      = DragNone;
 	int                     _drag_row  = 0;
+	FadeEnd                 _fade      = FadeNone; // the one being dragged
+	samplecnt_t             _fade_length = 0;
 	int                     _row       = -1; // the last one clicked
 	bool                    _edge_cursor = false;
 	float                   _drag_from = 0;
@@ -1287,11 +1335,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 			_timeline->ClearSelection ();
 			RunInApp ([session, reg, track] {
 				std::shared_ptr<Playlist> pl = track->playlist ();
-				session->begin_reversible_command ("delete region");
-				pl->clear_changes ();
-				pl->remove_region (reg);
-				session->add_stateful_diff_command (pl);
-				session->commit_reversible_command ();
+				EditPlaylists (session, "delete region", { pl }, [pl, reg] { pl->remove_region (reg); });
 			});
 			break;
 		}
@@ -1304,30 +1348,24 @@ EditorWindow::MessageReceived (BMessage* msg)
 			_timeline->ClearSelection ();
 			RunInApp ([session, reg, sel, routes] {
 				timepos_t at (session->audible_sample ());
-				session->begin_reversible_command ("split region");
+				std::vector<std::shared_ptr<Playlist> > playlists;
 				for (auto const& r : routes) {
 					std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
-					if (!t || !t->playlist () || (sel && t != sel)) {
-						continue;
+					if (t && t->playlist () && (!sel || t == sel)) {
+						playlists.push_back (t->playlist ());
 					}
-					std::shared_ptr<Playlist>   pl = t->playlist ();
-					std::shared_ptr<RegionList> rl = pl->regions_at (at);
-					pl->clear_changes ();
-					bool split = false;
-					for (auto const& x : *rl) {
-						if ((reg && x != reg) || x->position () == at) {
-							continue;
+				}
+				EditPlaylists (session, "split region", playlists, [reg, playlists, at] {
+					for (auto const& pl : playlists) {
+						std::shared_ptr<RegionList> rl = pl->regions_at (at);
+						for (auto const& x : *rl) {
+							if ((!reg || x == reg) && x->position () != at) {
+								pl->split_region (x, at);
+							}
 						}
-						pl->split_region (x, at);
-						split = true;
+						JoinSplit (pl, at.samples ());
 					}
-					if (split) {
-						session->add_stateful_diff_command (pl);
-					}
-				}
-				if (!session->abort_empty_reversible_command ()) {
-					session->commit_reversible_command ();
-				}
+				});
 			});
 			break;
 		}

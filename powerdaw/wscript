@@ -10,6 +10,7 @@ sources = [
         'automation.cc',
         'dialogs.cc',
         'editor_window.cc',
+        'fades.cc',
         'midi.cc',
         'export_window.cc',
         'mixer_window.cc',
