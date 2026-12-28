@@ -1,0 +1,13 @@
+#!/bin/sh
+
+export LD_LIBRARY_PATH=@LIBDIR@${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+# Haiku/Renku: the runtime loader reads LIBRARY_PATH; when unset (e.g. over SSH) keep its default list
+export LIBRARY_PATH=@LIBDIR@:${LIBRARY_PATH:-%A/lib:$HOME/config/non-packaged/lib:$HOME/config/lib:/boot/system/non-packaged/lib:/boot/system/lib}
+export ARDOUR_DATA_PATH=@DATADIR@
+export ARDOUR_CONFIG_PATH=@CONFDIR@
+export ARDOUR_DLL_PATH=@LIBDIR@
+export VAMP_PATH=@LIBDIR@/vamp
+
+# shortcut: Tracker and Deskbar start the binary without these variables; set
+# them from the app itself (or package it with relative paths) for a real install
+exec @LIBDIR@/Ardour "$@"

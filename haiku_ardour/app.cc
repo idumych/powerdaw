@@ -1,0 +1,621 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku.
+ * GPL-2.0-or-later, like the rest of Ardour.
+ */
+#include "app.h"
+#include "windows.h"
+
+#include <Alert.h>
+#include <Directory.h>
+#include <Entry.h>
+#include <File.h>
+#include <FilePanel.h>
+#include <FindDirectory.h>
+#include <Path.h>
+
+#include <cstdlib>
+#include <iostream>
+
+#include <glibmm.h>
+
+#include "pbd/basename.h"
+#include "pbd/error.h"
+#include "pbd/failed_constructor.h"
+#include "pbd/receiver.h"
+
+#include "ardour/ardour.h"
+#include "ardour/audioengine.h"
+#include "ardour/audio_backend.h"
+#include "ardour/filename_extensions.h"
+#include "ardour/plugin_manager.h"
+#include "ardour/session.h"
+#include "ardour/session_event.h"
+
+using namespace ARDOUR;
+
+static const char* kSignature    = "application/x-vnd.renku-ardour";
+static const char* kSettingsName = "Ardour_native_settings";
+
+/* ---- event loop -------------------------------------------------------- */
+
+namespace {
+struct QueuedCall {
+	PBD::EventLoop::InvalidationRecord* ir;
+	std::function<void()>               fn;
+};
+}
+
+bool
+BeEventLoop::call_slot (InvalidationRecord* ir, const std::function<void()>& f)
+{
+	if (be_app && find_thread (NULL) == be_app->Thread ()) {
+		f ();
+		return true;
+	}
+	if (ir) {
+		if (!ir->valid ()) {
+			return true;
+		}
+		ir->ref ();
+		ir->event_loop = this;
+	}
+	/* shortcut: a BMessage allocates; fine for the non-realtime signals the UI
+	 * connects to, use a lock-free ring if a realtime-thread signal is added */
+	BMessage msg (kMsgRunSlot);
+	msg.AddPointer ("req", new QueuedCall { ir, f });
+	if (be_app_messenger.SendMessage (&msg) != B_OK) {
+		if (ir) {
+			ir->unref ();
+		}
+		return false;
+	}
+	return true;
+}
+
+void
+BeEventLoop::run (BMessage* msg)
+{
+	QueuedCall* call = NULL;
+	if (msg->FindPointer ("req", (void**)&call) != B_OK || !call) {
+		return;
+	}
+	{
+		PBD::RWLock::ReaderLock lm (_lock);
+		if (!call->ir || call->ir->valid ()) {
+			call->fn ();
+		}
+	}
+	if (call->ir) {
+		call->ir->unref ();
+	}
+	delete call;
+}
+
+void
+RunInApp (std::function<void()> f)
+{
+	App::Get ()->EventLoop ()->call_slot (NULL, f);
+}
+
+/* ---- log ---------------------------------------------------------------- */
+
+class LogReceiver : public Receiver
+{
+protected:
+	void receive (Transmitter::Channel chn, const char* str) override
+	{
+		switch (chn) {
+			case Transmitter::Debug:
+			case Transmitter::Info:
+				return;
+			case Transmitter::Warning: std::cerr << "[WARNING] "; break;
+			case Transmitter::Error:   std::cerr << "[ERROR] "; break;
+			case Transmitter::Fatal:   std::cerr << "[FATAL] "; break;
+			case Transmitter::Throw:   abort ();
+		}
+		std::cerr << str << std::endl;
+		if (chn == Transmitter::Fatal) {
+			::exit (9);
+		}
+	}
+};
+static LogReceiver log_receiver;
+
+/* ---- helpers ------------------------------------------------------------- */
+
+std::string
+SessionDisplayName (const std::string& folder)
+{
+	return PBD::basename_nosuffix (folder);
+}
+
+static BPath
+SettingsPath ()
+{
+	BPath path;
+	find_directory (B_USER_SETTINGS_DIRECTORY, &path);
+	path.Append (kSettingsName);
+	return path;
+}
+
+/* ---- App ----------------------------------------------------------------- */
+
+App::App ()
+	: BApplication (kSignature)
+	, _session (NULL)
+	, _start (NULL)
+	, _editor (NULL)
+	, _mixer (NULL)
+	, _open_panel (NULL)
+{
+	LoadSettings ();
+}
+
+App::~App ()
+{
+	delete _open_panel;
+}
+
+void
+App::LoadSettings ()
+{
+	BFile file (SettingsPath ().Path (), B_READ_ONLY);
+	if (file.InitCheck () == B_OK) {
+		_settings.Unflatten (&file);
+	}
+	const char* s;
+	for (int32 i = 0; _settings.FindString ("recent", i, &s) == B_OK; ++i) {
+		_recent.push_back (s);
+	}
+	_settings.RemoveName ("recent");
+}
+
+void
+App::SaveSettings ()
+{
+	BMessage out (_settings);
+	for (auto const& r : _recent) {
+		out.AddString ("recent", r.c_str ());
+	}
+	BFile file (SettingsPath ().Path (), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	if (file.InitCheck () == B_OK) {
+		out.Flatten (&file);
+	}
+}
+
+void
+App::AddRecent (const std::string& folder)
+{
+	for (auto i = _recent.begin (); i != _recent.end (); ++i) {
+		if (*i == folder) {
+			_recent.erase (i);
+			break;
+		}
+	}
+	_recent.insert (_recent.begin (), folder);
+	if (_recent.size () > 10) {
+		_recent.resize (10);
+	}
+	SaveSettings ();
+}
+
+void
+App::Alert (const char* text)
+{
+	BAlert* alert = new BAlert ("Ardour", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
+	alert->Go (NULL);
+}
+
+void
+App::ArgvReceived (int32 argc, char** argv)
+{
+	if (argc > 1) {
+		BPath path (argv[argc - 1]);
+		std::string folder = path.Path () ? path.Path () : argv[argc - 1];
+		if (_editor || _start) {
+			OpenSession (folder);
+		} else {
+			_argv_session = folder; // opened in ReadyToRun
+		}
+	}
+}
+
+void
+App::RefsReceived (BMessage* msg)
+{
+	entry_ref ref;
+	if (msg->FindRef ("refs", &ref) != B_OK) {
+		return;
+	}
+	BEntry entry (&ref, true);
+	BPath  path;
+	entry.GetPath (&path);
+	std::string p = path.Path ();
+	/* a .ardour file opens the folder it is in */
+	if (!entry.IsDirectory ()) {
+		BPath parent;
+		path.GetParent (&parent);
+		p = parent.Path ();
+	}
+	if (_start || _editor) {
+		OpenSession (p);
+	} else {
+		_argv_session = p;
+	}
+}
+
+void
+App::ReadyToRun ()
+{
+	if (!ARDOUR::init (true, LOCALEDIR, true)) {
+		Alert ("Ardour's engine could not be initialised.");
+		Quit ();
+		return;
+	}
+	PBD::EventLoop::set_event_loop_for_thread (&_loop);
+	SessionEvent::create_per_thread_pool ("gui", 4096);
+	log_receiver.listen_to (PBD::warning);
+	log_receiver.listen_to (PBD::error);
+	log_receiver.listen_to (PBD::fatal);
+
+	AudioEngine::create ();
+
+	if (!_argv_session.empty ()) {
+		OpenSession (_argv_session);
+		_argv_session.clear ();
+	}
+	if (!_session) {
+		ShowStart ();
+	}
+}
+
+bool
+App::StartEngine (uint32 rate)
+{
+	AudioEngine* engine = AudioEngine::instance ();
+
+	/* the backend is picked by name, so the Media Kit backend drops in:
+	 * ARDOUR_BACKEND="Media Kit" (default: the dummy backend) */
+	const char* name   = getenv ("ARDOUR_BACKEND");
+	std::string backend = name && *name ? name : "None (Dummy)";
+	if (!engine->current_backend () || engine->current_backend_name () != backend) {
+		if (!engine->set_backend (backend, "ardour", "")) {
+			std::string text = "The audio backend \"" + backend + "\" isn't available.";
+			Alert (text.c_str ());
+			return false;
+		}
+		const char* device = getenv ("ARDOUR_DEVICE");
+		if (device && *device) {
+			engine->set_device_name (device);
+		} else if (backend == "None (Dummy)") {
+			engine->set_device_name ("Sine Wave");
+		}
+	}
+	if (engine->running ()) {
+		engine->stop ();
+	}
+	if (engine->set_sample_rate (rate) != 0) {
+		std::cerr << "cannot set sample rate " << rate << std::endl;
+	}
+	if (engine->start () != 0) {
+		Alert ("The audio engine could not be started.");
+		return false;
+	}
+	static bool plugins_listed = false;
+	if (!plugins_listed) {
+		/* a GUI lists plugins itself once the engine runs; from the cache only:
+		 * shortcut: no plugin scan yet, add a Settings ▸ Plugins scan button */
+		PluginManager::instance ().refresh (true);
+		plugins_listed = true;
+	}
+	return true;
+}
+
+void
+App::OpenSession (const std::string& folder)
+{
+	if (_session && !CloseSession (true)) {
+		return;
+	}
+	std::string state = Session::get_snapshot_from_instant (folder);
+	if (state.empty ()) {
+		state = PBD::basename_nosuffix (folder);
+	}
+	std::string file = Glib::build_filename (folder, state + statefile_suffix);
+	float        rate;
+	SampleFormat format;
+	std::string  version;
+	if (!Glib::file_test (file, Glib::FILE_TEST_EXISTS) || Session::get_info_from_path (file, rate, format, version) != 0) {
+		std::string text = "\"" + folder + "\" isn't an Ardour session folder.";
+		Alert (text.c_str ());
+		ShowStart ();
+		return;
+	}
+	if (!StartEngine ((uint32)rate)) {
+		ShowStart ();
+		return;
+	}
+	ARDOUR::Session* s = NULL;
+	try {
+		s = new ARDOUR::Session (*AudioEngine::instance (), folder, state);
+	} catch (std::exception& e) {
+		std::cerr << "cannot load session: " << e.what () << std::endl;
+	} catch (...) {
+		std::cerr << "cannot load session" << std::endl;
+	}
+	if (!s) {
+		Alert ("The session could not be opened. The log has the details.");
+		ShowStart ();
+		return;
+	}
+	SessionReady (s, folder);
+}
+
+void
+App::CreateSession (const std::string& name, const std::string& parent, uint32 rate)
+{
+	if (_session && !CloseSession (true)) {
+		return;
+	}
+	std::string folder = Glib::build_filename (parent, name);
+	if (Glib::file_test (folder, Glib::FILE_TEST_EXISTS)) {
+		std::string text = "There is already a session called \"" + name + "\" in that folder.";
+		Alert (text.c_str ());
+		ShowStart ();
+		return;
+	}
+	create_directory (parent.c_str (), 0755);
+	if (!StartEngine (rate)) {
+		ShowStart ();
+		return;
+	}
+	BusProfile bus_profile;
+	bus_profile.master_out_channels = 2;
+	ARDOUR::Session* s = NULL;
+	try {
+		s = new ARDOUR::Session (*AudioEngine::instance (), folder, name, &bus_profile);
+	} catch (std::exception& e) {
+		std::cerr << "cannot create session: " << e.what () << std::endl;
+	} catch (...) {
+		std::cerr << "cannot create session" << std::endl;
+	}
+	if (!s) {
+		Alert ("The session could not be created. The log has the details.");
+		ShowStart ();
+		return;
+	}
+	SessionReady (s, folder);
+}
+
+void
+App::SessionReady (ARDOUR::Session* s, const std::string& folder)
+{
+	_session        = s;
+	_session_folder = folder;
+	AddRecent (folder);
+
+	/* the windows notice added and removed tracks themselves (their pulse) */
+
+	if (_start) {
+		_start->PostMessage (B_QUIT_REQUESTED);
+		_start = NULL;
+	}
+	ShowEditor ();
+	Broadcast (kMsgSessionChanged);
+}
+
+bool
+App::CloseSession (bool ask)
+{
+	if (!_session) {
+		return true;
+	}
+	if (ask && _session->dirty ()) {
+		std::string text = "Save changes to the session \"" + _session->name () + "\" before closing?";
+		BAlert* alert = new BAlert ("Ardour", text.c_str (), "Cancel", "Don't save", "Save",
+		                            B_WIDTH_AS_USUAL, B_OFFSET_SPACING, B_WARNING_ALERT);
+		alert->SetShortcut (0, B_ESCAPE);
+		int32 choice = alert->Go ();
+		if (choice == 0) {
+			return false;
+		}
+		if (choice == 2) {
+			_session->save_state ("");
+		}
+	}
+	/* the windows read the session: close them before it goes, keeping their frames */
+	if (_mixer && _mixer->Lock ()) {
+		_settings.RemoveName ("mixer_frame");
+		_settings.AddRect ("mixer_frame", _mixer->Frame ());
+		_mixer->Quit ();
+	}
+	_mixer = NULL;
+	if (_editor && _editor->Lock ()) {
+		_settings.RemoveName ("editor_frame");
+		_settings.AddRect ("editor_frame", _editor->Frame ());
+		_editor->Quit ();
+	}
+	_editor = NULL;
+	SaveSettings ();
+
+	_session_connections.drop_connections ();
+	if (_session->transport_rolling ()) {
+		_session->request_stop ();
+	}
+	delete _session;
+	_session = NULL;
+	_session_folder.clear ();
+	return true;
+}
+
+void
+App::Broadcast (uint32 what)
+{
+	BMessage msg (what);
+	if (_editor) {
+		_editor->PostMessage (&msg);
+	}
+	if (_mixer) {
+		_mixer->PostMessage (&msg);
+	}
+}
+
+void
+App::ShowStart ()
+{
+	if (_start) {
+		_start->Activate ();
+		return;
+	}
+	_start = new StartWindow ();
+	_start->Show ();
+}
+
+void
+App::ShowEditor ()
+{
+	if (!_editor) {
+		_editor = new EditorWindow (_session);
+		_editor->Show ();
+	} else {
+		_editor->Activate ();
+	}
+}
+
+void
+App::ShowMixer ()
+{
+	if (!_session) {
+		return;
+	}
+	if (!_mixer) {
+		_mixer = new MixerWindow (_session);
+		_mixer->Show ();
+	} else {
+		_mixer->Activate ();
+	}
+}
+
+void
+App::MessageReceived (BMessage* msg)
+{
+	switch (msg->what) {
+		case kMsgRunSlot:
+			_loop.run (msg);
+			break;
+
+		case kMsgNewSession: {
+			NewSessionWindow* w = new NewSessionWindow ();
+			w->Show ();
+			break;
+		}
+
+		case kMsgOpenSession:
+			if (!_open_panel) {
+				_open_panel = new BFilePanel (B_OPEN_PANEL, NULL, NULL, B_DIRECTORY_NODE, false);
+				_open_panel->Window ()->SetTitle ("Ardour: Open session");
+				_open_panel->SetButtonLabel (B_DEFAULT_BUTTON, "Open");
+			}
+			if (!_recent.empty ()) {
+				BPath parent;
+				BPath (_recent.front ().c_str ()).GetParent (&parent);
+				BEntry dir (parent.Path ());
+				if (dir.Exists ()) {
+					_open_panel->SetPanelDirectory (parent.Path ());
+				}
+			}
+			_open_panel->Show ();
+			break;
+
+		case B_REFS_RECEIVED:
+			RefsReceived (msg);
+			break;
+
+		case kMsgOpenPath: {
+			const char* path;
+			if (msg->FindString ("path", &path) == B_OK) {
+				OpenSession (path);
+			}
+			break;
+		}
+
+		case kMsgCreateSession: {
+			const char* name;
+			const char* folder;
+			int32       rate = 48000;
+			msg->FindInt32 ("rate", &rate);
+			if (msg->FindString ("name", &name) == B_OK && msg->FindString ("folder", &folder) == B_OK) {
+				CreateSession (name, folder, rate);
+			}
+			break;
+		}
+
+		case kMsgSave:
+			if (_session) {
+				_session->save_state ("");
+			}
+			break;
+
+		case kMsgCloseSession:
+			if (CloseSession (true)) {
+				ShowStart ();
+			}
+			break;
+
+		case kMsgShowMixer:
+			ShowMixer ();
+			break;
+
+		case kMsgWindowClosed: {
+			int32 which = 0;
+			msg->FindInt32 ("which", &which);
+			BRect frame;
+			if (which == 'mixr') {
+				_mixer = NULL;
+				if (msg->FindRect ("frame", &frame) == B_OK) {
+					_settings.RemoveName ("mixer_frame");
+					_settings.AddRect ("mixer_frame", frame);
+				}
+			} else if (which == 'edit') {
+				if (msg->FindRect ("frame", &frame) == B_OK) {
+					_settings.RemoveName ("editor_frame");
+					_settings.AddRect ("editor_frame", frame);
+				}
+			} else if (which == 'strt') {
+				_start = NULL;
+			}
+			SaveSettings ();
+			break;
+		}
+
+		default:
+			BApplication::MessageReceived (msg);
+	}
+}
+
+bool
+App::QuitRequested ()
+{
+	if (!CloseSession (true)) {
+		return false;
+	}
+	if (_start && _start->Lock ()) {
+		_start->Quit ();
+		_start = NULL;
+	}
+	SaveSettings ();
+	_engine_connections.drop_connections ();
+	AudioEngine::instance ()->stop ();
+	return true;
+}
+
+int
+main (int, char**)
+{
+	App app;
+	app.Run ();
+	/* shortcut: no ARDOUR::cleanup (), the process ends right after; call it
+	 * if the app ever needs to outlive its engine */
+	return 0;
+}
