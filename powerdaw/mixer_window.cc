@@ -162,8 +162,9 @@ public:
 	{
 		float  db[2] = { -INFINITY, -INFINITY };
 		uint32 n     = std::min<uint32> (2, _route->peak_meter ()->output_streams ().n_audio ());
+		uint32 midi  = _route->peak_meter ()->output_streams ().n_midi (); // these come first
 		for (uint32 i = 0; i < n; ++i) {
-			db[i] = _route->peak_meter ()->meter_level (i, MeterPeak);
+			db[i] = _route->peak_meter ()->meter_level (midi + i, MeterPeak);
 		}
 		_meter->Set (n, db);
 		_processors->Sync ();

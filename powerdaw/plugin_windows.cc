@@ -541,6 +541,7 @@ public:
 					std::shared_ptr<PluginInsert> pi = insert.lock ();
 					if (pi) {
 						pi->enable (!bypass);
+						App::Get ()->Session ()->set_dirty (); // the engine doesn't for this
 					}
 				});
 				break;

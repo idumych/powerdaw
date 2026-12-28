@@ -18,6 +18,7 @@
 #include "ardour/amp.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/route.h"
+#include "ardour/session.h"
 
 using namespace ARDOUR;
 
@@ -84,10 +85,10 @@ SetBypass (WeakProcessor what, bool bypass)
 {
 	RunInApp ([=] {
 		ProcessorPtr p = what.lock ();
-		if (!p) {
-			return;
+		if (p) {
+			p->enable (!bypass);
+			App::Get ()->Session ()->set_dirty (); // the engine doesn't for this
 		}
-		p->enable (!bypass);
 	});
 }
 
