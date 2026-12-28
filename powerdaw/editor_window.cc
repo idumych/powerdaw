@@ -7,6 +7,7 @@
 
 #include <Button.h>
 #include <ControlLook.h>
+#include <Cursor.h>
 #include <LayoutBuilder.h>
 #include <Menu.h>
 #include <MenuBar.h>
@@ -32,6 +33,7 @@
 #include "ardour/location.h"
 #include "ardour/playlist.h"
 #include "ardour/region.h"
+#include "ardour/region_factory.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
 #include "ardour/track.h"
@@ -68,6 +70,7 @@ enum {
 	kMsgZoomIn     = 'Vzin',
 	kMsgZoomOut    = 'Vzou',
 	kMsgVWheel     = 'Vwhl',
+	kMsgSelect     = 'Esel', // "id": region that replaced the selected one
 };
 
 RouteVector
@@ -242,17 +245,49 @@ public:
 		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
 	}
 
-	void SetRoutes (RouteVector const& routes) { _routes = routes; Invalidate (); }
+	void SetRoutes (RouteVector const& routes)
+	{
+		_routes = routes;
+		_drag   = DragNone; // its row may be gone
+		Invalidate ();
+	}
 
 	std::shared_ptr<Region> Selected () const { return _selected; }
 	std::shared_ptr<Track>  SelectedTrack () const { return _selected_track; }
 	void ClearSelection () { _selected.reset (); _selected_track.reset (); Invalidate (); }
 
+	/* the row at y, or -1 */
+	int RowAt (float y) const
+	{
+		int i = (int)floorf ((y - kRulerHeight + _vscroll) / kRowHeight);
+		return i >= 0 && i < (int)_routes.size () ? i : -1;
+	}
+
+	/* select the region with this ID, wherever it is now */
+	void Select (const char* id)
+	{
+		for (auto const& r : _routes) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
+			if (!t || !t->playlist ()) {
+				continue;
+			}
+			std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
+			for (auto const& reg : *regions) {
+				if (reg->id ().to_s () == id) {
+					_selected       = reg;
+					_selected_track = t;
+					Invalidate ();
+					return;
+				}
+			}
+		}
+	}
+
 	/* the topmost region under a point, and its track */
 	bool RegionAt (BPoint where, std::shared_ptr<Region>& reg, std::shared_ptr<Track>& track) const
 	{
-		int i = (int)floorf ((where.y - kRulerHeight + _vscroll) / kRowHeight);
-		if (where.y < kRulerHeight || i < 0 || i >= (int)_routes.size ()) {
+		int i = RowAt (where.y);
+		if (where.y < kRulerHeight || i < 0) {
 			return false;
 		}
 		track = std::dynamic_pointer_cast<Track> (_routes[i]);
@@ -363,40 +398,18 @@ public:
 				continue;
 			}
 			std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
-				for (auto const& reg : *regions) {
-				bool  sel = reg == _selected;
-				float off = sel && _dragging ? _drag_dx : 0;
-				BRect r (X (reg->position_sample ()) + off, y + 3,
-				         X (reg->position_sample () + reg->length_samples ()) - 1 + off, y + kRowHeight - 5);
-				if (!r.Intersects (update)) {
-					continue;
+			for (auto const& reg : *regions) {
+				if (_drag == DragNone || reg != _selected) {
+					DrawRegion (reg, y, update);
 				}
-				rgb_color fill = { 96, 140, 190, 255 };
-				if (reg->muted ()) {
-					fill = (rgb_color) { 160, 160, 160, 255 };
-				}
-				SetHighColor (fill);
-				FillRoundRect (r, 3, 3);
-				SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
-				StrokeRoundRect (r, 3, 3);
-				DrawWaveform (reg, r, update);
-				if (sel) {
-					SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
-					SetPenSize (2);
-					StrokeRoundRect (r.InsetByCopy (1, 1), 3, 3);
-					SetPenSize (1);
-				}
-				SetHighColor (255, 255, 255);
-				PushState ();
-				BRegion clip (r.InsetByCopy (2, 0));
-				ConstrainClippingRegion (&clip);
-				DrawString (reg->name ().c_str (), BPoint (r.left + 4, r.top + 13));
-				PopState ();
 			}
 		}
 		if (y <= b.bottom) {
 			SetHighColor (tint_color (base, B_DARKEN_1_TINT));
 			FillRect (BRect (b.left, y, b.right, b.bottom) & update);
+		}
+		if (_drag != DragNone && _selected) { // above every row it's dragged over
+			DrawRegion (_selected, kRulerHeight - _vscroll + _drag_row * kRowHeight, update);
 		}
 		PopState ();
 
@@ -453,6 +466,47 @@ public:
 		StrokeLine (BPoint (_playhead_x, 0), BPoint (_playhead_x, b.bottom));
 	}
 
+	/* one region in the row starting at y, shown as the current drag would leave it */
+	void DrawRegion (std::shared_ptr<Region> const& reg, float y, BRect update)
+	{
+		bool  sel = reg == _selected;
+		BRect r (X (reg->position_sample ()), y + 3,
+		         X (reg->position_sample () + reg->length_samples ()) - 1, y + kRowHeight - 5);
+		BRect wave = r; // the untrimmed region: trimming doesn't move the audio
+		if (sel && _drag == DragMove) {
+			r.OffsetBy (_drag_dx, 0);
+			wave = r;
+		} else if (sel && _drag == DragStart) {
+			r.left += _drag_dx;
+		} else if (sel && _drag == DragEnd) {
+			r.right += _drag_dx;
+		}
+		if (!r.Intersects (update)) {
+			return;
+		}
+		rgb_color fill = { 96, 140, 190, 255 };
+		if (reg->muted ()) {
+			fill = (rgb_color) { 160, 160, 160, 255 };
+		}
+		SetHighColor (fill);
+		FillRoundRect (r, 3, 3);
+		SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
+		StrokeRoundRect (r, 3, 3);
+		DrawWaveform (reg, wave, r & update);
+		if (sel) {
+			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			SetPenSize (2);
+			StrokeRoundRect (r.InsetByCopy (1, 1), 3, 3);
+			SetPenSize (1);
+		}
+		SetHighColor (255, 255, 255);
+		PushState ();
+		BRegion clip (r.InsetByCopy (2, 0));
+		ConstrainClippingRegion (&clip);
+		DrawString (reg->name ().c_str (), BPoint (r.left + 4, r.top + 13));
+		PopState ();
+	}
+
 	/* peaks of the first channel, one column per pixel, from the peak files
 	 * libardour keeps next to the sources */
 	void DrawWaveform (std::shared_ptr<Region> const& reg, BRect r, BRect update)
@@ -484,12 +538,14 @@ public:
 		std::shared_ptr<Region> reg;
 		std::shared_ptr<Track>  track;
 		if (RegionAt (where, reg, track)) {
-			/* click selects a region, dragging moves it along its track */
+			/* click selects a region; dragging an edge trims it, dragging the
+			 * rest moves it along its track or to another one */
 			_selected       = reg;
 			_selected_track = track;
-			_dragging       = true;
+			_drag           = DragAt (where, reg);
 			_drag_from      = where.x;
 			_drag_dx        = 0;
+			_drag_row       = RowAt (where.y);
 			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 			Invalidate ();
 			return;
@@ -526,44 +582,131 @@ public:
 
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
 	{
-		if (_dragging && where.x - _drag_from != _drag_dx) {
-			_drag_dx = where.x - _drag_from;
+		if (_drag == DragNone) {
+			std::shared_ptr<Region> reg;
+			std::shared_ptr<Track>  track;
+			bool edge = RegionAt (where, reg, track) && DragAt (where, reg) != DragMove;
+			if (edge != _edge_cursor) {
+				_edge_cursor = edge;
+				BCursor cursor (edge ? B_CURSOR_ID_RESIZE_EAST_WEST : B_CURSOR_ID_SYSTEM_DEFAULT);
+				SetViewCursor (&cursor);
+			}
+			return;
+		}
+		float dx  = X (_selected->position_sample () + DragSamples (where.x)) - X (_selected->position_sample ());
+		int   row = _drag_row;
+		if (_drag == DragMove && RowAt (where.y) >= 0) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[RowAt (where.y)]);
+			if (t && t->playlist () && t->data_type () == _selected->data_type ()) {
+				row = RowAt (where.y);
+			}
+		}
+		if (dx != _drag_dx || row != _drag_row) {
+			_drag_dx  = dx;
+			_drag_row = row;
 			Invalidate ();
 		}
 	}
 
 	void MouseUp (BPoint where) override
 	{
-		if (!_dragging) {
+		if (_drag == DragNone) {
 			return;
 		}
-		_dragging = false;
-		float dx  = where.x - _drag_from;
-		_drag_dx  = 0;
+		MouseMoved (where, B_INSIDE_VIEW, NULL);
+		DragKind    drag = _drag;
+		samplepos_t by   = fabsf (where.x - _drag_from) < 2 ? 0 : DragSamples (where.x);
+		_drag    = DragNone;
+		_drag_dx = 0;
 		Invalidate ();
-		if (fabsf (dx) < 2 || !_selected) {
+
+		std::shared_ptr<Region> reg     = _selected;
+		std::shared_ptr<Track>  from    = _selected_track;
+		std::shared_ptr<Track>  to      = std::dynamic_pointer_cast<Track> (_routes[_drag_row]);
+		ARDOUR::Session*        session = _session;
+		if (drag == DragMove && to && to != from) {
+			/* a copy goes to the other track, so undo finds the original untouched */
+			_selected.reset ();
+			_selected_track.reset ();
+			BMessenger me (this);
+			RunInApp ([session, reg, from, to, by, me] {
+				std::shared_ptr<Playlist> a = from->playlist (), b = to->playlist ();
+				session->begin_reversible_command ("move region");
+				a->clear_changes ();
+				b->clear_changes ();
+				std::shared_ptr<Region> copy = RegionFactory::create (reg, true, false);
+				b->add_region (copy, timepos_t (reg->position_sample () + by));
+				a->remove_region (reg);
+				session->add_stateful_diff_command (a);
+				session->add_stateful_diff_command (b);
+				session->commit_reversible_command ();
+				BMessage select (kMsgSelect);
+				select.AddString ("id", copy->id ().to_s ().c_str ());
+				me.SendMessage (&select);
+			});
+			return;
+		}
+		if (by == 0) {
 			return; // a click only selects
 		}
-		std::shared_ptr<Region> reg = _selected;
-		samplepos_t pos = std::max<samplepos_t> (0, reg->position_sample () + (samplepos_t)(dx * _session->nominal_sample_rate () / _pps));
-		ARDOUR::Session* session = _session;
-		RunInApp ([session, reg, pos] {
-			session->begin_reversible_command ("move region");
+		RunInApp ([session, reg, drag, by] {
+			session->begin_reversible_command (drag == DragMove ? "move region" : "trim region");
 			reg->clear_changes ();
-			reg->set_position (timepos_t (pos));
+			samplepos_t start = reg->position_sample ();
+			if (drag == DragMove) {
+				reg->set_position (timepos_t (start + by));
+			} else if (drag == DragStart) {
+				reg->trim_front (timepos_t (start + by));
+			} else {
+				reg->trim_end (timepos_t (start + reg->length_samples () + by));
+			}
 			session->add_stateful_diff_command (reg);
 			session->commit_reversible_command ();
 		});
 	}
 
 private:
+	enum DragKind { DragNone, DragMove, DragStart, DragEnd };
+
+	/* what dragging from here does: the outer 6 pixels trim, if there's room to grab the middle */
+	DragKind DragAt (BPoint where, std::shared_ptr<Region> const& reg) const
+	{
+		float left = X (reg->position_sample ()), right = X (reg->position_sample () + reg->length_samples ());
+		if (right - left < 18) {
+			return DragMove;
+		}
+		return where.x < left + 6 ? DragStart : where.x > right - 6 ? DragEnd : DragMove;
+	}
+
+	/* how far the drag to x moves the region or its edge, kept within the
+	 * session, the region's audio and at least 10 ms of length */
+	samplepos_t DragSamples (float x) const
+	{
+		samplepos_t by     = llrint ((x - _drag_from) * _session->nominal_sample_rate () / _pps);
+		samplepos_t pos    = _selected->position_sample ();
+		samplecnt_t length = _selected->length_samples ();
+		samplecnt_t least  = std::min<samplecnt_t> (length, _session->nominal_sample_rate () / 100);
+		bool        audio  = _selected->data_type () == DataType::AUDIO;
+		if (_drag == DragMove || !audio) {
+			by = std::max (by, _drag == DragEnd ? least - length : -pos);
+		} else if (_drag == DragStart) {
+			by = std::max (by, -std::min (pos, _selected->start_sample ()));
+		} else {
+			samplecnt_t tail = _selected->source_length (0).samples () - _selected->start_sample () - length;
+			by = std::max (least - length, std::min (by, std::max<samplecnt_t> (0, tail)));
+		}
+		return _drag == DragStart ? std::min (by, length - least) : by;
+	}
+
 	ARDOUR::Session*        _session;
 	RouteVector             _routes;
 	float                   _scroll;
 	float                   _playhead_x;
 	std::shared_ptr<Region> _selected;
 	std::shared_ptr<Track>  _selected_track;
-	bool                    _dragging  = false;
+	DragKind                _drag      = DragNone;
+	int                     _drag_row  = 0;
+	bool                    _edge_cursor = false;
 	float                   _drag_from = 0;
 	float                   _drag_dx   = 0;
 	float                   _pps       = kDefaultPixelsPerSec;
@@ -904,6 +1047,14 @@ EditorWindow::MessageReceived (BMessage* msg)
 			_vscroll->SetValue (_vscroll->Value () + dy * kRowHeight / 2);
 			_timeline->SetVScroll (_vscroll->Value ());
 			_header_group->ScrollTo (0, _vscroll->Value ());
+			break;
+		}
+
+		case kMsgSelect: {
+			const char* id;
+			if (msg->FindString ("id", &id) == B_OK) {
+				_timeline->Select (id);
+			}
 			break;
 		}
 
