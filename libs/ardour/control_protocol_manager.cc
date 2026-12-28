@@ -786,7 +786,12 @@ int
 ControlProtocolManager::use_state ()
 {
 	assert (_session);
-	assert (pending_state);
+
+	if (!pending_state) {
+		/* no control-surface state yet (a fresh install, or no surfaces built):
+		 * nothing to restore. The assert above used to hide this in debug builds. */
+		return 0;
+	}
 
 	for (auto const & child : pending_state->children()) {
 

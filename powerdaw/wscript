@@ -31,6 +31,9 @@ def build(bld):
     obj.defines      = [
         'VERSIONSTRING="' + bld.env['VERSION'] + '"',
         'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',
+        'POWERDAW_DATADIR="' + os.path.normpath(bld.env['DATADIR']) + '"',
+        'POWERDAW_CONFDIR="' + os.path.normpath(bld.env['CONFDIR']) + '"',
+        'POWERDAW_DLLDIR="' + os.path.normpath(bld.env['DLLDIR']) + '"',
         ]
     obj.uselib       = 'UUID FLAC GLIBMM GIOMM GTHREAD OGG CURL XML'
     obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
