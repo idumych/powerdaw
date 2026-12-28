@@ -19,12 +19,12 @@ namespace ARDOUR { class AutomationControl; class Route; }
 class BMenuField;
 class BStringView;
 
-/* on the app thread: a value set in one go (a button, a menu). In Touch mode that is a
- * touch of its own, so it's recorded. */
+/* on the app thread: a value set in one go (a button, a menu), which is one step to undo.
+ * In Touch mode it's a touch of its own, so it's recorded. */
 void SetAutomated (std::shared_ptr<ARDOUR::AutomationControl>, double value);
 
 /* A slider that tells the engine when the user takes hold of it and lets go, which is
- * what Touch mode records between. The value itself goes the usual way. */
+ * what Touch mode records between, and one step to undo. The value itself goes the usual way. */
 class TouchSlider : public BSlider
 {
 public:
@@ -99,6 +99,8 @@ private:
 	Point               _point; // the selected one, as it is in the list
 	Point               _moved; // where the drag has it
 	BPoint              _from;
+	std::weak_ptr<ARDOUR::AutomationControl> _plugins; // the one chosen, while its plugin is off the track
+	std::string         _plugins_name;
 	ARDOUR::samplepos_t _least = 0, _most = 0; // between its neighbours
 };
 

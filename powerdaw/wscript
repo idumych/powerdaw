@@ -14,6 +14,7 @@ sources = [
         'export_window.cc',
         'mixer_window.cc',
         'routing.cc',
+        'undo.cc',
         'piano_roll.cc',
         'plugin_windows.cc',
         'processor_box.cc',
