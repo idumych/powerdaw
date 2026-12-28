@@ -55,7 +55,9 @@ MidiAutomationListBinder::set_state (XMLNode const & node, int version) const
 	std::shared_ptr<MidiModel> model = _source->model ();
 	assert (model);
 
-	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter);
+	/* create it if needed, here and below: a reloaded source has no control for a
+	 * parameter that had no events when it was saved, but the undo history may */
+	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter, true);
 	assert (control);
 
 	control->alist().get()->set_state (node, version);
@@ -67,7 +69,7 @@ MidiAutomationListBinder::get_state () const
 	std::shared_ptr<MidiModel> model = _source->model ();
 	assert (model);
 
-	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter);
+	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter, true);
 	assert (control);
 
 	return control->alist().get()->get_state ();
@@ -79,7 +81,7 @@ MidiAutomationListBinder::type_name() const
 	std::shared_ptr<MidiModel> model = _source->model ();
 	assert (model);
 
-	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter);
+	std::shared_ptr<AutomationControl> control = model->automation_control (_parameter, true);
 	assert (control);
 
 	return PBD::demangled_name (*control->alist().get());

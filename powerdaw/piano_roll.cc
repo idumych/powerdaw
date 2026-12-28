@@ -9,6 +9,7 @@
 #include "midi.h"
 #include "windows.h"
 
+#include <Clipboard.h>
 #include <Cursor.h>
 #include <LayoutBuilder.h>
 #include <Menu.h>
@@ -21,24 +22,31 @@
 #include <ScrollBar.h>
 #include <Slider.h>
 #include <SpaceLayoutItem.h>
+#include <SplitView.h>
 #include <Window.h>
 
 #include <algorithm>
 #include <cmath>
 #include <list>
+#include <map>
 #include <set>
 
+#include "ardour/automation_control.h"
+#include "ardour/automation_list.h"
+#include "ardour/midi_automation_list_binder.h"
 #include "ardour/midi_region.h"
 #include "ardour/midi_track.h"
 #include "ardour/parameter_descriptor.h"
 #include "ardour/playlist.h"
 #include "ardour/session.h"
+#include "pbd/memento_command.h"
 #include "temporal/tempo.h"
 
 using namespace ARDOUR;
 using Temporal::BBT_Argument;
 using Temporal::Beats;
 using Temporal::TempoMap;
+using Temporal::timecnt_t;
 using Temporal::timepos_t;
 
 static const float  kKeysWidth   = 58;
@@ -46,6 +54,7 @@ static const float  kRulerHeight = 20;
 static const float  kRowHeight   = 12;
 static const int32  kBar         = -1;   // snap to bars
 static const int64  kShortest    = 120;  // ticks: a 1/64 note, the least a drag leaves
+static const char*  kNotesType   = "application/x-vnd.powerdaw-notes"; // on the clipboard
 
 enum {
 	kMsgPulse     = 'puls',
@@ -56,6 +65,9 @@ enum {
 	kMsgRedo      = 'Ered',
 	kMsgDelete    = 'Edel',
 	kMsgSelectAll = 'Esal',
+	kMsgDuplicate = 'Edup',
+	kMsgFollow    = 'Vfol',
+	kMsgLane      = 'Plan', // "index" in kControllers
 	kMsgZoomIn    = 'Vzin',
 	kMsgZoomOut   = 'Vzou',
 };
@@ -87,7 +99,17 @@ public:
 		PlayKey (-1);
 	}
 
-	/* read the region again; true if the content's extent changed */
+	/* the view under this one that shares its time axis, selection and drags */
+	void SetLane (BView* lane) { _lane = lane; }
+	void Redraw ()
+	{
+		Invalidate ();
+		if (_lane) {
+			_lane->Invalidate ();
+		}
+	}
+
+	/* read the region again */
 	void Refresh ()
 	{
 		uint64 sig = NotesSignature (_region);
@@ -114,7 +136,7 @@ public:
 		if (_drag != None && _drag != Band && _drag != Draw_ && _selection.empty ()) {
 			_drag = None;
 		}
-		Invalidate ();
+		Redraw ();
 	}
 
 	float ContentWidth () const { return (_end - _origin).to_ticks () * _ppt + 80; }
@@ -128,7 +150,7 @@ public:
 		if (x != _sx || y != _sy) {
 			_sx = x;
 			_sy = y;
-			Invalidate ();
+			Redraw ();
 		}
 	}
 	/* the scroll offset that puts the notes (or middle C) in the middle */
@@ -146,11 +168,11 @@ public:
 	void Zoom (float factor)
 	{
 		_ppt = std::min (0.4f, std::max (0.002f, _ppt * factor));
-		Invalidate ();
+		Redraw ();
 	}
 	float PixelsPerBeat () const { return _ppt * Beats::PPQN; }
 
-	void SetGrid (int32 ticks) { _grid = ticks; Invalidate (); }
+	void SetGrid (int32 ticks) { _grid = ticks; Redraw (); }
 
 	/* velocity for the notes to come, and for the selected ones */
 	void SetVelocity (int velocity, bool apply)
@@ -180,7 +202,7 @@ public:
 		for (auto const& n : _notes) {
 			_selection.insert (n.note);
 		}
-		Invalidate ();
+		Redraw ();
 	}
 
 	void DeleteSelected ()
@@ -188,12 +210,135 @@ public:
 		Edit ("delete notes", [] (MidiModel::NoteDiffCommand* cmd, NotePtr const& n) { cmd->remove (n); });
 	}
 
-	void MovePlayhead ()
+	bool HasSelection () const { return !_selection.empty (); }
+
+	void Copy ()
+	{
+		std::vector<NoteItem> notes = Selected ();
+		if (notes.empty () || !be_clipboard->Lock ()) {
+			return;
+		}
+		BMessage clip;
+		for (auto const& n : notes) {
+			clip.AddInt64 ("time", (n.time - notes.front ().time).to_ticks ());
+			clip.AddInt64 ("length", n.length.to_ticks ());
+			clip.AddInt32 ("pitch", n.pitch);
+			clip.AddInt32 ("velocity", n.velocity);
+			clip.AddInt32 ("channel", n.channel);
+		}
+		be_clipboard->Clear ();
+		be_clipboard->Data ()->AddMessage (kNotesType, &clip);
+		be_clipboard->Commit ();
+		be_clipboard->Unlock ();
+	}
+
+	/* at the playhead's grid line, or at the region's start if the playhead isn't in the region */
+	void Paste ()
+	{
+		BMessage clip;
+		if (!be_clipboard->Lock ()) {
+			return;
+		}
+		status_t found = be_clipboard->Data ()->FindMessage (kNotesType, &clip);
+		be_clipboard->Unlock ();
+		if (found != B_OK) {
+			return;
+		}
+		TempoMap::fetch ();
+		Beats at = PlayheadBeats ();
+		at       = at >= _start && at < _end ? std::max (_start, Snap (at, false)) : _start;
+
+		std::vector<NoteItem> notes;
+		int64                 time, length;
+		int32                 pitch, velocity, channel;
+		for (int32 i = 0; clip.FindInt64 ("time", i, &time) == B_OK && clip.FindInt64 ("length", i, &length) == B_OK
+		                  && clip.FindInt32 ("pitch", i, &pitch) == B_OK && clip.FindInt32 ("velocity", i, &velocity) == B_OK
+		                  && clip.FindInt32 ("channel", i, &channel) == B_OK; ++i) {
+			notes.push_back (NoteItem { NotePtr (), at + Beats::ticks (time), Beats::ticks (length), pitch, velocity, channel });
+		}
+		AddNotes ("paste notes", notes);
+	}
+
+	/* the selected notes again, right after themselves in steps of the grid */
+	void Duplicate ()
+	{
+		std::vector<NoteItem> notes = Selected ();
+		if (notes.empty ()) {
+			return;
+		}
+		TempoMap::fetch ();
+		Beats from = notes.front ().time, to = from;
+		for (auto const& n : notes) {
+			to = std::max (to, n.time + n.length);
+		}
+		int64 step = Unit (from).to_ticks ();
+		Beats by   = Beats::ticks (((to - from).to_ticks () + step - 1) / step * step);
+		for (auto& n : notes) {
+			n.time += by;
+		}
+		AddNotes ("duplicate notes", notes);
+	}
+
+	void SetVelocities (std::map<NotePtr, int> const& velocities)
+	{
+		std::set<NotePtr> notes;
+		for (auto const& v : velocities) {
+			notes.insert (v.first);
+		}
+		Edit ("change velocity", notes, [velocities] (MidiModel::NoteDiffCommand* cmd, NotePtr const& n) {
+			int velocity = velocities.at (n);
+			if (n->velocity () != velocity) {
+				cmd->change (n, MidiModel::NoteDiffCommand::Velocity, (uint8_t)velocity);
+			}
+		});
+	}
+
+	/* What the lane needs to draw and edit on the same time axis */
+	std::vector<NoteItem> const& Notes () const { return _notes; }
+	bool  IsSelected (NoteItem const& n) const { return _selection.count (n.note) > 0; }
+	int   Channel () const { return _notes.empty () ? 0 : _notes.front ().channel; }
+	bool  Dragging () const { return _drag != None; }
+	Beats Start () const { return _start; }
+	Beats End () const { return _end; }
+	float X (Beats const& b) const { return kKeysWidth + (b - _origin).to_ticks () * _ppt - _sx; }
+	Beats BeatsAt (float x) const { return _origin + Beats::ticks (llrint ((x - kKeysWidth + _sx) / _ppt)); }
+
+	/* the grid's cell that b is in (1/64 notes when the grid is off), and the one after */
+	Beats Cell (Beats b) const
+	{
+		return _grid ? Snap (b, false) : Beats::ticks (b.to_ticks () / kShortest * kShortest);
+	}
+	Beats NextCell (Beats cell) const
+	{
+		return _grid ? Snap (cell + Unit (cell), false) : cell + Beats::ticks (kShortest);
+	}
+
+	/* the note as the current drag would leave it */
+	NoteItem Dragged (NoteItem n) const
+	{
+		if ((_drag == Move || _drag == Resize) && _selection.count (n.note)) {
+			if (_drag == Move) {
+				n.time += _dt;
+				n.pitch += _dp;
+			} else {
+				n.length = Resized (n.length, _dt);
+			}
+		}
+		return n;
+	}
+
+	/* bar, beat and grid lines over the area, or the ruler's ticks and bar numbers */
+	void DrawGrid (BView* view, bool lines) const;
+
+	Beats PlayheadBeats () const { return TempoMap::use ()->quarters_at_sample (_session->audible_sample ()); }
+	void  MovePlayhead ()
 	{
 		float x = floorf (X (PlayheadBeats ()));
 		if (x != _playhead) {
 			Invalidate (BRect (_playhead - 1, 0, _playhead + 1, Bounds ().bottom));
 			Invalidate (BRect (x - 1, 0, x + 1, Bounds ().bottom));
+			_lane->Invalidate (BRect (_playhead - 1, 0, _playhead + 1, _lane->Bounds ().bottom));
+			_lane->Invalidate (BRect (x - 1, 0, x + 1, _lane->Bounds ().bottom));
 		}
 	}
 
@@ -225,7 +370,7 @@ public:
 		FillRect (BRect (b.left, b.top, X (_start) - 1, b.bottom));
 		FillRect (BRect (X (_end), b.top, b.right, b.bottom));
 		SetDrawingMode (B_OP_COPY);
-		DrawGrid (true);
+		DrawGrid (this, true);
 
 		for (auto const& n : _notes) {
 			DrawNote (Dragged (n), _selection.count (n.note) > 0, update);
@@ -247,7 +392,7 @@ public:
 		PushState ();
 		BRegion ruler (BRect (kKeysWidth, 0, b.right, kRulerHeight - 1));
 		ConstrainClippingRegion (&ruler);
-		DrawGrid (false);
+		DrawGrid (this, false);
 		PopState ();
 		SetHighColor (tint_color (panel, B_DARKEN_2_TINT));
 		StrokeLine (BPoint (b.left, kRulerHeight - 1), BPoint (b.right, kRulerHeight - 1));
@@ -332,7 +477,7 @@ public:
 			}
 			_drag = Band;
 		}
-		Invalidate ();
+		Redraw ();
 	}
 
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
@@ -370,7 +515,7 @@ public:
 				break;
 		}
 		_to = where;
-		Invalidate ();
+		Redraw ();
 	}
 
 	void MouseUp (BPoint where) override
@@ -393,14 +538,14 @@ public:
 					_selection.insert (n.note);
 				}
 			}
-			Invalidate ();
+			Redraw ();
 		} else if (drag == Draw_) {
-			AddNote (_new);
+			AddNotes ("add note", std::vector<NoteItem> (1, _new));
 		} else if (drag == Move) {
 			if (!_dt && !_dp) { // a plain click on one of several selected notes
 				_selection.clear ();
 				_selection.insert (_grabbed.note);
-				Invalidate ();
+				Redraw ();
 			}
 			MoveSelected (_dt, _dp);
 		} else if (_dt) {
@@ -461,14 +606,11 @@ public:
 private:
 	enum Kind { None, Move, Resize, Band, Draw_, Keys };
 
-	float X (Beats const& b) const { return kKeysWidth + (b - _origin).to_ticks () * _ppt - _sx; }
 	float Y (int pitch) const { return kRulerHeight + (127 - pitch) * kRowHeight - _sy; }
-	Beats BeatsAt (float x) const { return _origin + Beats::ticks (llrint ((x - kKeysWidth + _sx) / _ppt)); }
 	int   PitchAt (float y) const
 	{
 		return std::min (127, std::max (0, 127 - (int)floorf ((y - kRulerHeight + _sy) / kRowHeight)));
 	}
-	Beats PlayheadBeats () const { return TempoMap::use ()->quarters_at_sample (_session->audible_sample ()); }
 
 	static Beats BarStart (int bar) { return TempoMap::use ()->quarters_at (BBT_Argument (bar, 1, 0)); }
 
@@ -501,6 +643,16 @@ private:
 		return std::max (length + by, std::min (length, Beats::ticks (kShortest)));
 	}
 
+	std::vector<NoteItem> Selected () const
+	{
+		std::vector<NoteItem> out;
+		for (auto const& n : _notes) {
+			if (_selection.count (n.note)) {
+				out.push_back (n);
+			}
+		}
+		return out;
+	}
 	NoteItem const& FirstSelected () const
 	{
 		for (auto const& n : _notes) {
@@ -529,20 +681,6 @@ private:
 			}
 		}
 		return by;
-	}
-
-	/* the note as the current drag would leave it */
-	NoteItem Dragged (NoteItem n) const
-	{
-		if ((_drag == Move || _drag == Resize) && _selection.count (n.note)) {
-			if (_drag == Move) {
-				n.time += _dt;
-				n.pitch += _dp;
-			} else {
-				n.length = Resized (n.length, _dt);
-			}
-		}
-		return n;
 	}
 
 	BRect NoteRect (NoteItem const& n) const
@@ -588,50 +726,6 @@ private:
 		} else {
 			SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
 			StrokeRect (r);
-		}
-	}
-
-	/* bar, beat and grid lines over the notes' area, or the ruler's ticks and bar numbers */
-	void DrawGrid (bool lines)
-	{
-		TempoMap::SharedPtr map    = TempoMap::use ();
-		BRect               b      = Bounds ();
-		rgb_color           base   = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
-		float               labels = -1000;
-		if (!lines) {
-			SetHighUIColor (B_PANEL_TEXT_COLOR);
-			SetFont (be_plain_font);
-			SetFontSize (be_plain_font->Size () * 0.85);
-		}
-		int bar = map->bbt_at (std::max (Beats (), BeatsAt (kKeysWidth))).bars;
-		for (Beats from = BarStart (bar); X (from) <= b.right; ++bar) {
-			Beats next = BarStart (bar + 1);
-			if (lines) {
-				if (_grid > 0 && _grid * _ppt >= 5) {
-					SetHighColor (tint_color (base, 1.12));
-					for (Beats t = from; t < next; t += Beats::ticks (_grid)) {
-						StrokeLine (BPoint (floorf (X (t)), b.top), BPoint (floorf (X (t)), b.bottom));
-					}
-				}
-				Beats second = map->quarters_at (BBT_Argument (bar, 2, 0));
-				if ((second - from).to_ticks () * _ppt >= 5) {
-					SetHighColor (tint_color (base, 1.3));
-					int beats = map->metric_at (from).meter ().divisions_per_bar ();
-					for (int beat = 2; beat <= beats; ++beat) {
-						float x = floorf (X (map->quarters_at (BBT_Argument (bar, beat, 0))));
-						StrokeLine (BPoint (x, b.top), BPoint (x, b.bottom));
-					}
-				}
-				SetHighColor (tint_color (base, 1.7));
-				StrokeLine (BPoint (floorf (X (from)), b.top), BPoint (floorf (X (from)), b.bottom));
-			} else if (X (from) - labels >= 34) {
-				labels = floorf (X (from));
-				BString text;
-				text << bar;
-				StrokeLine (BPoint (labels, kRulerHeight - 9), BPoint (labels, kRulerHeight - 1));
-				DrawString (text, BPoint (labels + 4, kRulerHeight - 6));
-			}
-			from = next;
 		}
 	}
 
@@ -705,16 +799,38 @@ private:
 		}
 	}
 
-	void AddNote (NoteItem const& n)
+	/* one undoable step; the new notes become the selection. A region that is too
+	 * short for them grows, as in Ardour. */
+	void AddNotes (const char* name, std::vector<NoteItem> const& items)
 	{
-		std::shared_ptr<MidiModel> model = _region->model ();
-		NotePtr note (new Evoral::Note<Beats> (n.channel, n.time - SourceOffset (_region), n.length, n.pitch, n.velocity));
-		_selection.insert (note);
-		ARDOUR::Session* session = _session;
-		RunInApp ([session, model, note] {
-			MidiModel::NoteDiffCommand* cmd = model->new_note_diff_command ("add note");
-			cmd->add (note);
-			model->apply_diff_command_as_commit (session, cmd);
+		std::shared_ptr<MidiRegion> region = _region;
+		ARDOUR::Session*            session = _session;
+		std::vector<NotePtr>        notes;
+		Beats                       offset = SourceOffset (_region), end = _end;
+		_selection.clear ();
+		for (auto const& n : items) {
+			notes.push_back (NotePtr (new Evoral::Note<Beats> (n.channel, n.time - offset, n.length, n.pitch, n.velocity)));
+			_selection.insert (notes.back ());
+			end = std::max (end, n.time + n.length);
+		}
+		if (notes.empty ()) {
+			return;
+		}
+		bool grow = end > _end;
+		RunInApp ([session, region, notes, name, end, grow] {
+			std::shared_ptr<MidiModel>  model = region->model ();
+			MidiModel::NoteDiffCommand* cmd   = model->new_note_diff_command (name);
+			for (auto const& n : notes) {
+				cmd->add (n);
+			}
+			session->begin_reversible_command (name);
+			if (grow) {
+				region->clear_changes ();
+				region->set_length (region->position ().distance (timepos_t (end)));
+				session->add_stateful_diff_command (region);
+			}
+			model->apply_diff_command_as_subcommand (*session, cmd);
+			session->commit_reversible_command ();
 		});
 	}
 
@@ -736,11 +852,14 @@ private:
 	/* one undoable change to the selected notes, which change () adds to the command */
 	void Edit (const char* name, std::function<void (MidiModel::NoteDiffCommand*, NotePtr const&)> change)
 	{
-		if (_selection.empty ()) {
+		Edit (name, _selection, change);
+	}
+	void Edit (const char* name, std::set<NotePtr> const& notes, std::function<void (MidiModel::NoteDiffCommand*, NotePtr const&)> change)
+	{
+		if (notes.empty ()) {
 			return;
 		}
 		std::shared_ptr<MidiModel> model   = _region->model ();
-		std::set<NotePtr>          notes   = _selection;
 		ARDOUR::Session*           session = _session;
 		RunInApp ([session, model, notes, name, change] {
 			std::vector<NotePtr> present; // an undo may have removed some since
@@ -767,6 +886,7 @@ private:
 	ARDOUR::Session*            _session;
 	std::shared_ptr<Track>      _track;
 	std::shared_ptr<MidiRegion> _region;
+	BView*                      _lane = NULL;
 
 	std::vector<NoteItem> _notes;
 	std::set<NotePtr>     _selection;
@@ -793,6 +913,421 @@ private:
 	Beats    _dt;
 	int      _dp         = 0;
 	bool     _end_cursor = false;
+};
+
+void
+RollView::DrawGrid (BView* view, bool lines) const
+{
+	TempoMap::SharedPtr map    = TempoMap::use ();
+	BRect               b      = view->Bounds ();
+	rgb_color           base   = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
+	float               labels = -1000;
+	if (!lines) {
+		view->SetHighUIColor (B_PANEL_TEXT_COLOR);
+		view->SetFont (be_plain_font);
+		view->SetFontSize (be_plain_font->Size () * 0.85);
+	}
+	int bar = map->bbt_at (std::max (Beats (), BeatsAt (kKeysWidth))).bars;
+	for (Beats from = BarStart (bar); X (from) <= b.right; ++bar) {
+		Beats next = BarStart (bar + 1);
+		if (lines) {
+			if (_grid > 0 && _grid * _ppt >= 5) {
+				view->SetHighColor (tint_color (base, 1.12));
+				for (Beats t = from; t < next; t += Beats::ticks (_grid)) {
+					view->StrokeLine (BPoint (floorf (X (t)), b.top), BPoint (floorf (X (t)), b.bottom));
+				}
+			}
+			Beats second = map->quarters_at (BBT_Argument (bar, 2, 0));
+			if ((second - from).to_ticks () * _ppt >= 5) {
+				view->SetHighColor (tint_color (base, 1.3));
+				int beats = map->metric_at (from).meter ().divisions_per_bar ();
+				for (int beat = 2; beat <= beats; ++beat) {
+					float x = floorf (X (map->quarters_at (BBT_Argument (bar, beat, 0))));
+					view->StrokeLine (BPoint (x, b.top), BPoint (x, b.bottom));
+				}
+			}
+			view->SetHighColor (tint_color (base, 1.7));
+			view->StrokeLine (BPoint (floorf (X (from)), b.top), BPoint (floorf (X (from)), b.bottom));
+		} else if (X (from) - labels >= 34) {
+			labels = floorf (X (from));
+			BString text;
+			text << bar;
+			view->StrokeLine (BPoint (labels, kRulerHeight - 9), BPoint (labels, kRulerHeight - 1));
+			view->DrawString (text, BPoint (labels + 4, kRulerHeight - 6));
+		}
+		from = next;
+	}
+}
+
+/* ---- the lane under the notes: velocity or one controller -------------------- */
+
+static const struct {
+	const char*    label;
+	AutomationType type; // NullAutomation: the notes' velocities
+	int            id;
+	int            max;
+	int            centre; // -1: none
+} kControllers[] = {
+	{ "Velocity", NullAutomation, 0, 127, -1 },
+	{ "Modulation (CC 1)", MidiCCAutomation, 1, 127, -1 },
+	{ "Volume (CC 7)", MidiCCAutomation, 7, 127, -1 },
+	{ "Pan (CC 10)", MidiCCAutomation, 10, 127, 64 },
+	{ "Expression (CC 11)", MidiCCAutomation, 11, 127, -1 },
+	{ "Sustain pedal (CC 64)", MidiCCAutomation, 64, 127, -1 },
+	{ "Pitch bend", MidiPitchBenderAutomation, 0, 16383, 8192 },
+};
+
+/* Dragging draws: a value in every grid cell passed, or on every note's bar. The
+ * second button wipes a controller's values. Each drag is one undoable step.
+ * shortcut: controllers are those of the first note's channel; add a channel choice
+ * when regions with several channels matter. */
+class LaneView : public BView
+{
+public:
+	LaneView (Session* session, std::shared_ptr<MidiRegion> region, RollView* roll)
+		: BView ("lane view", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE)
+		, _session (session)
+		, _region (region)
+		, _roll (roll)
+	{
+		SetViewColor (B_TRANSPARENT_COLOR);
+		SetExplicitMinSize (BSize (320, 50));
+	}
+
+	void SetController (int32 index)
+	{
+		_controller = index;
+		_drag       = None;
+		_hold       = 0;
+		_velocities.clear ();
+		_points     = Read ();
+		SetToolTip (IsVelocity () ? (const char*)NULL : "Drag to draw values.\nDrag with the second button to remove them.");
+		Invalidate ();
+	}
+
+	bool Dragging () const { return _drag != None; }
+
+	/* show what the engine has now */
+	void Refresh ()
+	{
+		if (_drag != None || system_time () < _hold) {
+			return;
+		}
+		Points now = Read ();
+		if (now != _points || !_velocities.empty ()) {
+			_points.swap (now);
+			_velocities.clear ();
+			Invalidate ();
+		}
+	}
+
+	void Draw (BRect update) override
+	{
+		TempoMap::fetch ();
+		BRect     b     = Bounds ();
+		rgb_color base  = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
+		rgb_color panel = ui_color (B_PANEL_BACKGROUND_COLOR);
+
+		PushState ();
+		BRegion inside (BRect (kKeysWidth, 0, b.right, b.bottom));
+		ConstrainClippingRegion (&inside);
+		SetHighColor (base);
+		FillRect (b & update);
+		SetHighColor (0, 0, 0, 40);
+		SetDrawingMode (B_OP_ALPHA);
+		FillRect (BRect (b.left, b.top, _roll->X (_roll->Start ()) - 1, b.bottom));
+		FillRect (BRect (_roll->X (_roll->End ()), b.top, b.right, b.bottom));
+		SetDrawingMode (B_OP_COPY);
+		_roll->DrawGrid (this, true);
+		if (Centre () >= 0) {
+			SetHighColor (tint_color (base, 1.5));
+			StrokeLine (BPoint (b.left, Y (Centre ())), BPoint (b.right, Y (Centre ())));
+		}
+		if (IsVelocity ()) {
+			DrawVelocities ();
+		} else {
+			DrawPoints ();
+		}
+		float x = floorf (_roll->X (_roll->PlayheadBeats ()));
+		SetHighColor (230, 60, 40);
+		StrokeLine (BPoint (x, b.top), BPoint (x, b.bottom));
+		PopState ();
+
+		/* the scale, or the value under the pointer while drawing */
+		BRect scale (0, 0, kKeysWidth - 1, b.bottom);
+		if (scale.Intersects (update)) {
+			SetHighColor (panel);
+			SetLowColor (panel);
+			FillRect (scale);
+			SetHighUIColor (B_PANEL_TEXT_COLOR);
+			SetFont (be_plain_font);
+			if (_drag == Paint) {
+				DrawLabel (_value, b.Height () / 2 + 5);
+			} else {
+				SetFontSize (be_plain_font->Size () * 0.85);
+				DrawLabel (Max (), 13);
+				if (Centre () >= 0) {
+					DrawLabel (Centre (), Y (Centre ()) + 4);
+				}
+				DrawLabel (IsVelocity () ? 1 : 0, b.bottom - 4);
+			}
+			SetHighColor (120, 120, 120);
+			StrokeLine (scale.RightTop (), scale.RightBottom ());
+		}
+	}
+
+	void MouseDown (BPoint where) override
+	{
+		int32 buttons = 0;
+		Window ()->CurrentMessage ()->FindInt32 ("buttons", &buttons);
+		bool erase = !(buttons & B_PRIMARY_MOUSE_BUTTON);
+		if (_drag != None || where.x < kKeysWidth || (erase && IsVelocity ())) {
+			return;
+		}
+		TempoMap::fetch ();
+		SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+		_drag = erase ? Erase : Paint;
+		_from = _to = Beats ();
+		_painted.clear ();
+		_last = where;
+		/* starting on a selected note's bar keeps to the selected notes */
+		_selected_only = false;
+		for (auto const& n : _roll->Notes ()) {
+			_selected_only |= _roll->IsSelected (n) && OnBar (n, where.x, where.x);
+		}
+		MouseMoved (where, B_INSIDE_VIEW, NULL);
+	}
+
+	void MouseMoved (BPoint where, uint32, const BMessage*) override
+	{
+		if (_drag == None) {
+			return;
+		}
+		TempoMap::fetch ();
+		_value = ValueAt (where.y);
+		if (IsVelocity ()) {
+			for (auto const& n : _roll->Notes ()) {
+				if (OnBar (n, _last.x, where.x) && (!_selected_only || _roll->IsSelected (n))) {
+					_velocities[n.note] = std::max (1, ValueAt (YBetween (where, _roll->X (n.time))));
+				}
+			}
+		} else {
+			Beats a = std::max (_roll->Start (), _roll->BeatsAt (std::min (_last.x, where.x)));
+			Beats b = std::min (_roll->End () - Beats::one_tick (), _roll->BeatsAt (std::max (_last.x, where.x)));
+			for (Beats cell = a; cell <= b;) {
+				Beats from = std::max (_roll->Start (), _roll->Cell (cell));
+				Beats to   = std::min (_roll->End (), _roll->NextCell (_roll->Cell (cell)));
+				if (_from == _to) {
+					_from = from;
+					_to   = to;
+				}
+				_from = std::min (_from, from);
+				_to   = std::max (_to, to);
+				if (_drag == Paint) {
+					bool here      = _roll->BeatsAt (where.x) >= from && _roll->BeatsAt (where.x) < to;
+					_painted[from] = here ? _value : ValueAt (YBetween (where, _roll->X (from)));
+				}
+				cell = to;
+			}
+		}
+		_last = where;
+		Invalidate ();
+	}
+
+	void MouseUp (BPoint where) override
+	{
+		if (_drag == None) {
+			return;
+		}
+		MouseMoved (where, B_INSIDE_VIEW, NULL);
+		if (IsVelocity ()) {
+			_roll->SetVelocities (_velocities);
+		} else if (_from < _to) {
+			_points = Shown ();
+			Commit ();
+		}
+		_drag = None;
+		_hold = system_time () + 300000; // let the engine apply it before reading it back
+		Invalidate ();
+	}
+
+private:
+	enum Kind { None, Paint, Erase };
+	typedef std::vector<std::pair<Beats, double> > Points; // times are on the session's timeline
+
+	bool  IsVelocity () const { return kControllers[_controller].type == NullAutomation; }
+	int   Max () const { return kControllers[_controller].max; }
+	int   Centre () const { return kControllers[_controller].centre; }
+	bool  IsSwitch () const { return kControllers[_controller].id == 64; }
+	Evoral::Parameter Param () const
+	{
+		return Evoral::Parameter (kControllers[_controller].type, _roll->Channel (), kControllers[_controller].id);
+	}
+
+	float Y (double value) const { return floorf (4 + (1 - value / Max ()) * (Bounds ().Height () - 8)); }
+	int   ValueAt (float y) const
+	{
+		int v = llrintf ((1 - (y - 4) / (Bounds ().Height () - 8)) * Max ());
+		v     = std::min (Max (), std::max (0, v));
+		if (Centre () >= 0 && fabsf (y - Y (Centre ())) < 3) {
+			v = Centre ();
+		}
+		return IsSwitch () ? (v >= 64 ? 127 : 0) : v;
+	}
+	/* where the line from the last pointer position to this one crosses x */
+	float YBetween (BPoint where, float x) const
+	{
+		if (fabsf (where.x - _last.x) < 1) {
+			return where.y;
+		}
+		float t = std::min (1.f, std::max (0.f, (x - _last.x) / (where.x - _last.x)));
+		return _last.y + t * (where.y - _last.y);
+	}
+	bool OnBar (NoteItem const& n, float x0, float x1) const
+	{
+		float x = _roll->X (n.time);
+		return n.time < _roll->End () && x >= std::min (x0, x1) - 5 && x <= std::max (x0, x1) + 3;
+	}
+
+	Points Read () const
+	{
+		Points                     out;
+		std::shared_ptr<MidiModel> model = _region->model ();
+		if (IsVelocity () || !model) {
+			return out;
+		}
+		std::shared_ptr<AutomationControl> control = model->automation_control (Param ());
+		if (!control) {
+			return out;
+		}
+		Beats                     offset = SourceOffset (_region);
+		PBD::RWLock::ReaderLock   lock (control->alist ()->lock ());
+		for (auto const& e : *control->alist ()) {
+			out.push_back (std::make_pair (e->when.beats () + offset, e->value));
+		}
+		return out;
+	}
+
+	/* the values with the current drag's */
+	Points Shown () const
+	{
+		if (_drag == None || _from == _to) {
+			return _points;
+		}
+		Points out;
+		for (auto const& p : _points) {
+			if (p.first < _from || p.first >= _to) {
+				out.push_back (p);
+			}
+		}
+		out.insert (out.end (), _painted.begin (), _painted.end ());
+		std::sort (out.begin (), out.end ());
+		return out;
+	}
+
+	void Commit ()
+	{
+		ARDOUR::Session*            session = _session;
+		std::shared_ptr<MidiSource> source  = _region->midi_source ();
+		std::shared_ptr<MidiModel>  model   = _region->model ();
+		Evoral::Parameter           param   = Param ();
+		Beats                       offset  = SourceOffset (_region);
+		timepos_t                   from (_from - offset), to (_to - offset - Beats::one_tick ());
+		std::map<Beats, double>     painted = _painted;
+		RunInApp ([session, source, model, param, offset, from, to, painted] {
+			std::shared_ptr<AutomationList> list   = model->automation_control (param, true)->alist ();
+			XMLNode&                        before = list->get_state ();
+			size_t                          size   = list->size ();
+			list->freeze ();
+			list->erase_range (from, to);
+			if (painted.empty () && list->size () == size) {
+				list->thaw ();
+				delete &before;
+				return;
+			}
+			for (auto const& p : painted) {
+				list->fast_simple_add (timepos_t (p.first - offset), p.second); // thaw () sorts them
+			}
+			list->thaw ();
+			session->begin_reversible_command ("edit controller");
+			session->add_command (new MementoCommand<AutomationList> (
+				new MidiAutomationListBinder (*source, param), &before, &list->get_state ()));
+			session->commit_reversible_command ();
+		});
+	}
+
+	void DrawVelocities ()
+	{
+		float bottom = Bounds ().bottom;
+		for (auto const& n : _roll->Notes ()) {
+			auto  drawn = _velocities.find (n.note);
+			float x     = floorf (_roll->X (_roll->Dragged (n).time));
+			float y     = Y (drawn == _velocities.end () ? n.velocity : drawn->second);
+			SetHighColor (_roll->IsSelected (n) ? make_color (220, 120, 20) : make_color (60, 100, 165));
+			FillRect (BRect (x, y, x + 1, bottom));
+			FillRect (BRect (x - 2, y - 2, x + 3, y + 2));
+		}
+	}
+
+	void DrawPoints ()
+	{
+		Points pts = Shown ();
+		if (pts.empty ()) {
+			return;
+		}
+		/* as the engine plays them: held until the next value, or sliding to it from
+		 * the region's start on */
+		bool  slide  = EventTypeMap::instance ().interpolation_of (Param ()) == Evoral::ControlList::Linear;
+		float zero   = Y (std::max (0, Centre ()));
+		float right  = _roll->X (_roll->End ());
+		bool  lead   = slide && pts.front ().first > _roll->Start ();
+		if (lead) {
+			pts.insert (pts.begin (), std::make_pair (_roll->Start (), pts.front ().second));
+		}
+		for (size_t i = 0; i < pts.size (); ++i) {
+			float x    = floorf (_roll->X (pts[i].first)), y = Y (pts[i].second);
+			bool  last = i + 1 == pts.size ();
+			float next = last ? std::max (x, right) : floorf (_roll->X (pts[i + 1].first));
+			float to   = !last && slide ? Y (pts[i + 1].second) : y;
+			SetHighColor (60, 100, 165, 70);
+			SetDrawingMode (B_OP_ALPHA);
+			BPoint area[4] = { BPoint (x, zero), BPoint (x, y), BPoint (next, to), BPoint (next, zero) };
+			FillPolygon (area, 4);
+			SetDrawingMode (B_OP_COPY);
+			SetHighColor (60, 100, 165);
+			StrokeLine (BPoint (x, y), BPoint (next, to));
+			if (!last && !slide) {
+				StrokeLine (BPoint (next, y), BPoint (next, Y (pts[i + 1].second)));
+			}
+			if (i > 0 || !lead) {
+				FillRect (BRect (x - 1, y - 1, x + 2, y + 2));
+			}
+		}
+	}
+
+	/* right-aligned in the scale; a bend counts from its centre */
+	void DrawLabel (int value, float y)
+	{
+		BString text;
+		text << (kControllers[_controller].type == MidiPitchBenderAutomation ? value - Centre () : value);
+		DrawString (text, BPoint (kKeysWidth - 6 - StringWidth (text), y));
+	}
+
+	ARDOUR::Session*            _session;
+	std::shared_ptr<MidiRegion> _region;
+	RollView*                   _roll;
+
+	int32                   _controller = 0;
+	Points                  _points;
+	bigtime_t               _hold = 0;
+	Kind                    _drag = None;
+	BPoint                  _last;
+	Beats                   _from; // what the drag replaces: [_from, _to)
+	Beats                   _to;
+	std::map<Beats, double> _painted;
+	std::map<NotePtr, int>  _velocities;
+	bool                    _selected_only = false;
+	int                     _value         = 0;
 };
 
 /* ---- the window ------------------------------------------------------------- */
@@ -839,6 +1374,10 @@ public:
 		edit->AddItem (new BMenuItem ("Undo", new BMessage (kMsgUndo), 'Z'));
 		edit->AddItem (new BMenuItem ("Redo", new BMessage (kMsgRedo), 'Z', B_SHIFT_KEY));
 		edit->AddSeparatorItem ();
+		edit->AddItem (new BMenuItem ("Cut", new BMessage (B_CUT), 'X'));
+		edit->AddItem (new BMenuItem ("Copy", new BMessage (B_COPY), 'C'));
+		edit->AddItem (new BMenuItem ("Paste", new BMessage (B_PASTE), 'V'));
+		edit->AddItem (new BMenuItem ("Duplicate", new BMessage (kMsgDuplicate), 'D'));
 		edit->AddItem (new BMenuItem ("Delete", new BMessage (kMsgDelete)));
 		edit->AddItem (new BMenuItem ("Select all", new BMessage (kMsgSelectAll), 'A'));
 		bar->AddItem (edit);
@@ -846,6 +1385,10 @@ public:
 		BMenu* view = new BMenu ("View");
 		view->AddItem (new BMenuItem ("Zoom in", new BMessage (kMsgZoomIn), '+'));
 		view->AddItem (new BMenuItem ("Zoom out", new BMessage (kMsgZoomOut), '-'));
+		view->AddSeparatorItem ();
+		_follow = new BMenuItem ("Follow playhead", new BMessage (kMsgFollow));
+		_follow->SetMarked (true);
+		view->AddItem (_follow);
 		bar->AddItem (view);
 		AddShortcut ('=', B_COMMAND_KEY, new BMessage (kMsgZoomIn));
 		AddShortcut ('+', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage (kMsgZoomIn));
@@ -864,8 +1407,21 @@ public:
 		}
 		BMenuField* snap = new BMenuField ("snap", "Snap to:", grid);
 		snap->SetExplicitMaxSize (BSize (190, B_SIZE_UNSET));
+
+		BPopUpMenu* lanes = new BPopUpMenu ("lane");
+		for (int32 i = 0; i < (int32)B_COUNT_OF (kControllers); ++i) {
+			BMessage* m = new BMessage (kMsgLane);
+			m->AddInt32 ("index", i);
+			lanes->AddItem (new BMenuItem (kControllers[i].label, m));
+		}
+		lanes->ItemAt (0)->SetMarked (true);
+		BMenuField* lane = new BMenuField ("lane", "Lane:", lanes);
+		lane->SetExplicitMaxSize (BSize (230, B_SIZE_UNSET));
+
 		_velocity = new VelocitySlider ();
 		_roll     = new RollView (session, track, region);
+		_lane     = new LaneView (session, region, _roll);
+		_roll->SetLane (_lane);
 		_hscroll  = new BScrollBar ("hscroll", NULL, 0, 0, B_HORIZONTAL);
 		_vscroll  = new BScrollBar ("vscroll", NULL, 0, 0, B_VERTICAL);
 
@@ -875,18 +1431,24 @@ public:
 				.SetInsets (B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING, B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING)
 				.Add (snap)
 				.AddStrut (12)
+				.Add (lane)
+				.AddStrut (12)
 				.Add (_velocity)
 				.AddGlue ()
 			.End ()
-			.AddGroup (B_HORIZONTAL, 0)
-				.AddGroup (B_VERTICAL, 0)
+			.AddSplit (B_VERTICAL, 5)
+				.AddGroup (B_HORIZONTAL, 0, 5)
 					.Add (_roll)
-					.Add (_hscroll)
-				.End ()
-				.AddGroup (B_VERTICAL, 0)
 					.Add (_vscroll)
-					.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 				.End ()
+				.AddGroup (B_HORIZONTAL, 0, 1)
+					.Add (_lane)
+					.AddStrut (B_V_SCROLL_BAR_WIDTH)
+				.End ()
+			.End ()
+			.AddGroup (B_HORIZONTAL, 0)
+				.Add (_hscroll)
+				.AddStrut (B_V_SCROLL_BAR_WIDTH)
 			.End ();
 
 		TempoMap::fetch ();
@@ -936,6 +1498,25 @@ public:
 				break;
 			case kMsgDelete:
 				_roll->DeleteSelected ();
+				break;
+			case B_CUT:
+				_roll->Copy ();
+				_roll->DeleteSelected ();
+				break;
+			case B_COPY:
+				_roll->Copy ();
+				break;
+			case B_PASTE:
+				_roll->Paste ();
+				break;
+			case kMsgDuplicate:
+				_roll->Duplicate ();
+				break;
+			case kMsgFollow:
+				_follow->SetMarked (!_follow->IsMarked ());
+				break;
+			case kMsgLane:
+				_lane->SetController (msg->GetInt32 ("index", 0));
 				break;
 			case kMsgSelectAll:
 				_roll->SelectAll ();
@@ -1035,7 +1616,17 @@ private:
 			_vscroll->SetValue (_roll->CentreY ());
 			SyncScroll ();
 		}
+		if (_follow->IsMarked () && _session->transport_rolling () && !_roll->Dragging () && !_lane->Dragging ()) {
+			/* turn the page when the playhead leaves it, as long as it's in the region */
+			Beats at = _roll->PlayheadBeats ();
+			float x  = _roll->X (at) - kKeysWidth, vw = _roll->VisibleWidth ();
+			if (at >= _roll->Start () && at < _roll->End () && (x < 0 || x > vw * 0.95)) {
+				_hscroll->SetValue (_hscroll->Value () + x - vw * 0.05);
+				SyncScroll ();
+			}
+		}
 		_roll->MovePlayhead ();
+		_lane->Refresh ();
 		if (!_velocity_moving && system_time () > _velocity_until && _velocity->Value () != _roll->Velocity ()) {
 			_velocity->SetValue (_roll->Velocity ());
 		}
@@ -1048,6 +1639,8 @@ private:
 	std::shared_ptr<MidiRegion> _region;
 	BMessageRunner*             _runner;
 	RollView*                   _roll;
+	LaneView*                   _lane;
+	BMenuItem*                  _follow;
 	BSlider*                    _velocity;
 	BScrollBar*                 _hscroll;
 	BScrollBar*                 _vscroll;

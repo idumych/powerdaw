@@ -10,7 +10,9 @@
 #ifndef __libbackend_mediakit_midi_h__
 #define __libbackend_mediakit_midi_h__
 
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <Looper.h>
@@ -27,8 +29,9 @@ class MediaKitBackend;
  * producer (an input: keyboards, other programs) and consumer (an output:
  * synths) that is published, also while running. Events carry the Midi Kit's
  * performance times, so they don't depend on when a cycle happens to run.
- * shortcut: a device that comes back gets its port back, not the connections it had
- * (as with ALSA); remember them by name if replugging keyboards proves common.
+ * A device that comes back gets its connections back.
+ * shortcut: only while the engine runs; one that is missing when a session opens
+ * has to be connected again. Remember connections in the session if that hurts.
  * It is a looper to hear from the MIDI roster about endpoints that come and go. */
 class MediaKitMidi : public BLooper
 {
@@ -56,9 +59,12 @@ private:
 	};
 
 	void rescan ();
+	bool remove_unpublished ();
 
 	MediaKitBackend&                _backend;
 	SerializedRCUManager<Endpoints> _endpoints;
+	/* by port name, the ports a vanished one was connected to; for the looper's thread */
+	std::map<std::string, std::vector<std::string> > _lost_connections;
 	double                          _cycle_start; // the current cycle's, smoothed; 0: not yet
 };
 
