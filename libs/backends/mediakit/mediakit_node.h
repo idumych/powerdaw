@@ -27,7 +27,8 @@ namespace ARDOUR {
 
 /* One Media Kit node inside Ardour's process: a mono input and a mono output per
  * system port, so Cortex can wire each channel, plus one stereo output carrying
- * ports 1+2 for the system mixer (it centres every mono input on a stereo card).
+ * ports 1+2 for the system mixer (it centres every mono input on a stereo card), and,
+ * with more than two, one that carries all of them, as a multichannel card wants it.
  * The process cycle runs in the node's own thread, once per period, at the
  * performance time of the node's time source. */
 class MediaKitNode : public BBufferConsumer, public BBufferProducer, public BMediaEventLooper
@@ -39,7 +40,7 @@ public:
 	MediaKitNode (const char* name, int n_in, int n_out, float rate, size_t period, Cycle cycle);
 
 	int32_t  n_outputs () const { return _outs.size (); }
-	int32_t  stereo_output () const { return _outs.size () - 1; }
+	int32_t  stereo_output () const { return _n_out; }
 	media_output output (int32_t i) const { return _outs[i].out; }
 	media_input  input (int32_t i) const { return _ins[i].in; }
 	uint32_t late_count () const { return _late; }
@@ -48,6 +49,8 @@ public:
 	void set_freewheel (bool);
 	std::string stats () const; // buffers sent / failed, peak level sent, for the log
 	bigtime_t processing_latency () const;
+	/* from the cycle: when it was due, in system_time (); it starts a little later */
+	bigtime_t cycle_time () const { return _cycle_time; }
 	/* in samples: a cycle's output is played this long after the cycle ran … */
 	int64_t playback_latency () const;
 	/* … and its input was captured this long before it */
@@ -142,8 +145,10 @@ private:
 
 	bool      _running;
 	bigtime_t _start_time;
+	bigtime_t _cycle_time;
 	int64_t   _frames;
 	bool      _freewheel;
+	bool      _catching_up;
 	uint32_t  _late;
 	uint32_t  _sent;
 	uint32_t  _send_failed;

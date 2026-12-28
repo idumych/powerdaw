@@ -47,7 +47,7 @@ public:
 		_out.format      = Format (rate, frames);
 		strcpy (_out.name, "out");
 	}
-	~Loopback () { Quit (); delete _group; }
+	~Loopback () { FreeBuffers (); }
 
 	static media_format Format (float rate, size_t frames)
 	{
@@ -63,6 +63,8 @@ public:
 	}
 
 	BMediaAddOn* AddOn (int32*) const { return NULL; }
+
+	void FreeBuffers () { Quit (); delete _group; _group = NULL; } // ends the node's thread
 
 protected:
 	void NodeRegistered ()
@@ -298,6 +300,9 @@ main (int argc, char** argv)
 		snooze ((bigtime_t) (atof (argv[4]) * 1e6));
 	}
 	fflush (stdout);
-	/* the media server cleans up after us */
+	/* The media server drops the node when we exit, but not its buffers: the system
+	 * has room for about 2,000, and no sound once they are used up. */
+	r->StopNode (node->Node (), 0, true);
+	node->FreeBuffers ();
 	_exit (err == B_OK ? 0 : 1);
 }

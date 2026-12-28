@@ -189,6 +189,7 @@ public:
 private:
 	bool freewheel_cycles (float* const* out, size_t n, int64_t t0);
 	void port_changes ();
+	void count_channels ();
 	int  register_system_ports ();
 	BackendPort* port_factory (std::string const& name, ARDOUR::DataType type, ARDOUR::PortFlags);
 	int  connect_to_system ();
@@ -198,12 +199,15 @@ private:
 	std::string _device;
 	float    _samplerate;
 	size_t   _samples_per_period;
+	int      _n_in;  // audio channels, from the system's input and output
+	int      _n_out;
 	uint32_t _systemic_input_latency;
 	uint32_t _systemic_output_latency;
 
 	std::atomic<bool> _running;
 	bool  _freewheel;                // what the engine was told, in the node's thread
 	std::atomic<bool> _freewheeling; // what was asked for
+	samplecnt_t _mute;               // samples left to silence after freewheeling
 	bool  _cycle_started;
 	float _dsp_load;
 	DSPLoadCalculator _dsp_load_calc;

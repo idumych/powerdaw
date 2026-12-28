@@ -26,6 +26,8 @@ end
 print (string.format ("worst latencies: output %d, input %d samples; loop track playback %d", s:worst_output_latency (), s:worst_input_latency (), t:playback_latency (false)))
 s:goto_start ()
 ARDOUR.LuaAPI.usleep (500000)
+print ("xruns before recording " .. s:get_xrun_count ()) -- adding a track makes some: it stops the engine for a moment
+s:reset_xrun_count ()
 s:maybe_enable_record ()
 s:request_roll (ARDOUR.TransportRequestSource.TRS_UI)
 ARDOUR.LuaAPI.usleep (8000000)
@@ -34,6 +36,6 @@ repeat ARDOUR.LuaAPI.usleep (100000) until not s:collected_undo_commands ()
 for r in t:to_track ():playlist ():region_list ():iter () do
 	print (string.format ("REGION %s position %d start %d length %d", r:name (), r:position ():samples (), r:start ():samples (), r:length ():samples ()))
 end
-print ("xruns " .. s:get_xrun_count ())
+print ("xruns while recording " .. s:get_xrun_count ())
 s:save_state ("")
 close_session ()

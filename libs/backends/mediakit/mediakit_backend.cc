@@ -7,6 +7,7 @@
  * (at your option) any later version.
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,7 +34,8 @@ using namespace ARDOUR;
 
 static std::string s_instance_name;
 static const char* const s_device = "System mixer";
-static const int n_channels = 2; // shortcut: stereo in and out; ask the card for its channel count for multichannel interfaces
+static const int max_channels = 64;
+static const int max_connections = 128; // of the card's nodes
 
 /* The Media Kit talks to the media server through BApplication messaging: headless
  * tools (ardour9-lua) have none, so make one, without running it. */
@@ -54,11 +56,14 @@ MediaKitBackend::MediaKitBackend (AudioEngine& e, AudioBackendInfo& info)
 	, _device (s_device)
 	, _samplerate (0)
 	, _samples_per_period (1024)
+	, _n_in (2)
+	, _n_out (2)
 	, _systemic_input_latency (0)
 	, _systemic_output_latency (0)
 	, _running (false)
 	, _freewheel (false)
 	, _freewheeling (false)
+	, _mute (0)
 	, _cycle_started (false)
 	, _dsp_load (0)
 	, _cycle_start_us (0)
@@ -103,6 +108,76 @@ float
 MediaKitBackend::sample_rate () const
 {
 	return _samplerate > 0 ? _samplerate : system_rate ();
+}
+
+static int
+channels_of (media_format const& f)
+{
+	return f.u.raw_audio.channel_count > 0 ? f.u.raw_audio.channel_count : 1; // a wildcard: we answer with mono
+}
+
+static bool in_use (media_input const& i) { return i.source != media_source::null; }
+static bool in_use (media_output const& o) { return o.destination != media_destination::null; }
+
+/* A sound card's connections that carry its channels, each channel once, in their order.
+ * Renku's multi_audio node first lists its buses ("output 0", "input 0", mostly stereo),
+ * then every channel of a bus again by itself ("playback 1", "capture 1"), and a bus in
+ * use a second time, free. */
+template <typename T> static std::vector<T>
+card_buses (T const* all, int32 n)
+{
+	std::vector<T> buses;
+	for (int32 i = 0; i < n; ++i) {
+		if (strncmp (all[i].name, "playback ", 9) == 0 || strncmp (all[i].name, "capture ", 8) == 0) {
+			continue;
+		}
+		typename std::vector<T>::iterator b = buses.begin ();
+		while (b != buses.end () && strcmp (b->name, all[i].name) != 0) {
+			++b;
+		}
+		if (b == buses.end ()) {
+			buses.push_back (all[i]);
+		} else if (!in_use (all[i])) {
+			*b = all[i];
+		}
+	}
+	std::stable_sort (buses.begin (), buses.end (), [] (T const& a, T const& b) {
+		const size_t l = strlen (a.name), m = strlen (b.name); // "input 2" before "input 10"
+		return l != m ? l < m : strcmp (a.name, b.name) < 0;
+	});
+	return buses;
+}
+
+/* As many channels as the system's audio input and output have, but always a stereo pair.
+ * shortcut: counted when the engine starts; restart it after changing the devices */
+void
+MediaKitBackend::count_channels ()
+{
+	_n_in = _n_out = 0;
+	BMediaRoster* r = BMediaRoster::Roster ();
+	media_node card;
+	int32 n = 0;
+	if (r->GetAudioInput (&card) == B_OK) {
+		media_output outs[max_connections];
+		if (r->GetAllOutputsFor (card, outs, max_connections, &n) == B_OK) {
+			for (auto const& bus : card_buses (outs, n)) {
+				_n_in += channels_of (bus.format);
+			}
+		}
+		r->ReleaseNode (card);
+	}
+	n = 0;
+	if (r->GetAudioOutput (&card) == B_OK) {
+		media_input ins[max_connections];
+		if (r->GetAllInputsFor (card, ins, max_connections, &n) == B_OK) {
+			for (auto const& bus : card_buses (ins, n)) {
+				_n_out += channels_of (bus.format);
+			}
+		}
+		r->ReleaseNode (card);
+	}
+	_n_in = std::min (std::max (_n_in, 2), max_channels);
+	_n_out = std::min (std::max (_n_out, 2), max_channels);
 }
 
 std::vector<AudioBackend::DeviceStatus>
@@ -194,6 +269,7 @@ MediaKitBackend::_start (bool)
 	}
 
 	clear_ports ();
+	count_channels ();
 	if (register_system_ports ()) {
 		PBD::error << _("MediaKitBackend: failed to register system ports.") << endmsg;
 		return PortRegistrationError;
@@ -218,7 +294,7 @@ MediaKitBackend::_start (bool)
 	if (be_app && be_app->GetAppInfo (&ai) == B_OK && strcmp (ai.signature, kHeadlessSignature) != 0) {
 		node_name = ai.ref.name; // the instance name is always "ardour" here: leave it out
 	}
-	_node = new MediaKitNode (node_name.c_str (), n_channels, n_channels, _samplerate, _samples_per_period,
+	_node = new MediaKitNode (node_name.c_str (), _n_in, _n_out, _samplerate, _samples_per_period,
 	                          std::bind (&MediaKitBackend::cycle, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
 	if (r->RegisterNode (_node) != B_OK) {
 		PBD::error << _("MediaKitBackend: cannot register the media node.") << endmsg;
@@ -236,7 +312,7 @@ MediaKitBackend::_start (bool)
 
 	connect_to_system ();
 	if (getenv ("ARDOUR_MEDIAKIT_DEBUG")) {
-		fprintf (stderr, "MediaKitBackend: node %d at %.0f Hz, %zu frames, %zu links to the system\n", (int) _media_node.node, _samplerate, _samples_per_period, _links.size ());
+		fprintf (stderr, "MediaKitBackend: node %d at %.0f Hz, %zu frames, %d in, %d out, %zu links to the system\n", (int) _media_node.node, _samplerate, _samples_per_period, _n_in, _n_out, _links.size ());
 	}
 
 	_cycle_started = false;
@@ -295,12 +371,20 @@ MediaKitBackend::connect_to_system ()
 
 	media_node card;
 	if (r->GetAudioInput (&card) == B_OK) {
-		media_output outs[8];
+		/* each bus of the card goes to the ports after those of the one before it */
+		media_output outs[max_connections];
 		int32 n = 0;
-		if (r->GetFreeOutputsFor (card, outs, 8, &n, B_MEDIA_RAW_AUDIO) == B_OK && n > 0) {
-			media_input in = _node->input (0);
-			media_format f = outs[0].format;
-			if (r->Connect (outs[0].source, in.destination, &f, &out_res, &in_res) == B_OK) {
+		int   next = 0;
+		r->GetAllOutputsFor (card, outs, max_connections, &n);
+		for (auto const& bus : card_buses (outs, n)) {
+			const int port = next;
+			next += channels_of (bus.format);
+			if (in_use (bus) || port >= _n_in) {
+				continue; // another program has it
+			}
+			media_input in = _node->input (port);
+			media_format f = bus.format;
+			if (r->Connect (bus.source, in.destination, &f, &out_res, &in_res) == B_OK) {
 				Link l = { card.node, out_res.source, _media_node.node, in_res.destination };
 				_links.push_back (l);
 			} else {
@@ -457,7 +541,7 @@ MediaKitBackend::register_system_ports ()
 {
 	LatencyRange lr;
 	lr.min = lr.max = _systemic_input_latency;
-	for (int i = 1; i <= n_channels; ++i) {
+	for (int i = 1; i <= _n_in; ++i) {
 		char tmp[64];
 		snprintf (tmp, sizeof (tmp), "system:capture_%d", i);
 		BackendPortPtr p = add_port (std::string (tmp), DataType::AUDIO, static_cast<PortFlags> (IsOutput | IsPhysical | IsTerminal));
@@ -467,7 +551,7 @@ MediaKitBackend::register_system_ports ()
 	}
 
 	lr.min = lr.max = _systemic_output_latency;
-	for (int i = 1; i <= n_channels; ++i) {
+	for (int i = 1; i <= _n_out; ++i) {
 		char tmp[64];
 		snprintf (tmp, sizeof (tmp), "system:playback_%d", i);
 		BackendPortPtr p = add_port (std::string (tmp), DataType::AUDIO, static_cast<PortFlags> (IsInput | IsPhysical | IsTerminal));
@@ -559,13 +643,14 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 		_freewheel = _freewheeling;
 		engine.freewheel_callback (_freewheel);
 		_node->set_freewheel (_freewheel);
+		_mute = _samplerate / 10;
 	}
 
 	if (_freewheel) {
 		return freewheel_cycles (out, n, t0);
 	}
 
-	for (size_t i = 0; i < _system_inputs.size () && i < (size_t) n_channels; ++i) {
+	for (size_t i = 0; i < _system_inputs.size (); ++i) {
 		memcpy (std::dynamic_pointer_cast<MediaKitAudioPort> (_system_inputs[i])->buffer (), in[i], n * sizeof (float));
 	}
 
@@ -576,8 +661,14 @@ MediaKitBackend::cycle (float* const* in, float* const* out, size_t n)
 	_midi->write_outputs ((bigtime_t) (1e6 * _node->playback_latency () / _samplerate), _samplerate, n, _freewheel);
 	_processed_samples += n;
 
-	for (size_t i = 0; i < (size_t) n_channels; ++i) {
-		if (i < _system_outputs.size ()) {
+	/* An export that was cancelled leaves the transport rolling until the session handles
+	 * the stop, and its last samples in the ports' resamplers: don't play that piece. */
+	const bool mute = _mute > 0;
+	if (mute) {
+		_mute -= n;
+	}
+	for (size_t i = 0; i < (size_t) _n_out; ++i) {
+		if (!mute && i < _system_outputs.size ()) {
 			memcpy (out[i], _system_outputs[i]->get_buffer (n), n * sizeof (float));
 		} else {
 			memset (out[i], 0, n * sizeof (float));
@@ -618,7 +709,7 @@ MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
 		port_changes ();
 	} while (_running && _freewheeling && system_time () < until);
 
-	for (size_t i = 0; i < (size_t) n_channels; ++i) {
+	for (size_t i = 0; i < (size_t) _n_out; ++i) {
 		memset (out[i], 0, n * sizeof (float));
 	}
 	/* a cycle can take longer than a period (it waits for the disk): that's no xrun here */
