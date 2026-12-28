@@ -417,6 +417,13 @@ MediaKitBackend::stop ()
 		r->Disconnect (l->src_node, l->src, l->dst_node, l->dst);
 	}
 	_links.clear ();
+	/* what others connected: such a source would lose the buffers on their way to us */
+	for (int i = 0; i < _n_in; ++i) {
+		const media_input in = _node->input (i);
+		if (in_use (in)) {
+			r->Disconnect (r->NodeIDFor (in.source.port), in.source, _media_node.node, in.destination);
+		}
+	}
 
 	/* drop our reference here, not through the roster: that release reaches the node in its own thread, and the node then waits for itself to quit */
 	_node->Release ();

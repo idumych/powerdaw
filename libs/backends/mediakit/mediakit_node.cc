@@ -711,6 +711,14 @@ MediaKitNode::Disconnected (const media_source& producer, const media_destinatio
 		_ins[where.id].in.format = output_format (0);
 		update_capture_latency ();
 	}
+	/* The Media Kit now empties its cache of buffers from this source. That also takes
+	 * them out of the source's own buffer group, which runs dry after some restarts of
+	 * the engine, and their places in the system's list of 2,047 are lost until the media
+	 * server restarts. producer is part of the message it's handling: with another port
+	 * there, it finds nothing to remove. The cache goes with the node.
+	 * shortcut: a source that's reconnected often leaves its old buffers mapped until
+	 * the engine stops; drop this when the Media Kit leaves the source's buffers alone */
+	const_cast<media_source&> (producer).port = -1;
 }
 
 status_t
