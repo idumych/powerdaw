@@ -101,9 +101,9 @@ elif [ $running = yes ]; then
 	echo "left out: PowerDAW was running. Quit it and run powerdaw-diagnose again for this part." | tee -a "$out"
 else
 	if [ -t 0 ]; then
-		echo "  It records for 7 seconds, then plays four short chirps while it records again."
-		echo "  Turn the volume down to a quiet level. Put the microphone next to the speaker, or"
-		echo "  connect the output to the input with a cable, to measure the delay."
+		echo "  It records for 7 seconds, then plays four short chirps and records them."
+		echo "  Turn the volume down first. To measure the delay, put the microphone next"
+		echo "  to the speaker, or connect the output to the input with a cable."
 		printf "  Press Return to start. "
 		read -r answer
 	fi
