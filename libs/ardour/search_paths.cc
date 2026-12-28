@@ -21,6 +21,7 @@
 
 #include <glib.h>
 #include <glibmm.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pbd/pathexpand.h"
@@ -28,6 +29,10 @@
 #include "ardour/search_paths.h"
 #include "ardour/directory_names.h"
 #include "ardour/filesystem_paths.h"
+
+#ifdef __HAIKU__
+#include <FindDirectory.h>
+#endif
 
 #ifdef PLATFORM_WINDOWS
 #include <windows.h>
@@ -107,7 +112,17 @@ ladspa_search_path ()
 	spath += ardour_dll_directory ();
 	spath.add_subdirectory_to_paths (ladspa_dir_name);
 
-#ifndef PLATFORM_WINDOWS
+#ifdef __HAIKU__
+	/* ~/config and /boot/system, their non-packaged folders first */
+	char** paths = NULL;
+	size_t n     = 0;
+	if (find_paths (B_FIND_PATH_LIB_DIRECTORY, "ladspa", &paths, &n) == B_OK) {
+		for (size_t i = 0; i < n; ++i) {
+			spath.push_back (paths[i]);
+		}
+		free (paths);
+	}
+#elif !defined PLATFORM_WINDOWS
 	spath.push_back ("/usr/local/lib64/ladspa");
 	spath.push_back ("/usr/local/lib/ladspa");
 	spath.push_back ("/usr/lib64/ladspa");
