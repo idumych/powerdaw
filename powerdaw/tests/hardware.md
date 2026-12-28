@@ -95,8 +95,9 @@ different speeds; it's likely when they are two different devices.
 
 1. Plug it in before you start PowerDAW, and add a MIDI track.
 2. In the Mixer, the track's **Input** menu should offer the keyboard and have it chosen.
-3. Click **Record** in the track's header and play. It sounds late (see step 3), but no note may hang.
-4. Record a few bars, then play them back. Look at them in the piano roll.
+3. Play. You hear the synth, late (see step 3), but no note may hang.
+4. Click **Record** in the track's header, record a few bars as in step 4, and play them back. Look at
+   them in the piano roll.
 5. Pull the plug while PowerDAW runs, wait five seconds, and plug it in again. Does it still play?
 
 *Note:* the keyboard's name, missing notes, hanging notes, pedal or pitch wheel that do nothing.
