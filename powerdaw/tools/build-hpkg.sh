@@ -76,6 +76,7 @@ provides		{
 	powerdaw = $VERSION
 	app:PowerDAW = $VERSION
 	cmd:powerdaw
+	cmd:powerdaw_diagnose
 }
 requires		{
 	haiku >= r1~beta6

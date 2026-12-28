@@ -70,3 +70,21 @@ def build(bld):
     obj.LIBDIR       = os.path.normpath(bld.env['DLLDIR'])
     obj.DATADIR      = os.path.normpath(bld.env['DATADIR'])
     obj.CONFDIR      = os.path.normpath(bld.env['CONFDIR'])
+
+    # powerdaw-diagnose: a script, the program that lists the Media Kit's nodes, and a sound test
+    tools = bld.path.parent.find_dir('tools/renku')
+    obj              = bld(features = 'subst')
+    obj.source       = tools.find_node('diagnose.sh')
+    obj.target       = 'powerdaw-diagnose'
+    obj.chmod        = 0o755
+    obj.install_path = bld.env['BINDIR']
+    obj.LIBDIR       = os.path.normpath(bld.env['DLLDIR'])
+    obj.DATADIR      = os.path.normpath(bld.env['DATADIR'])
+
+    obj              = bld(features = 'cxx cxxprogram')
+    obj.source       = tools.find_node('mediainfo.cc')
+    obj.target       = 'powerdaw-mediainfo'
+    obj.lib          = ['media', 'midi2', 'be']
+    obj.install_path = bld.env['LIBDIR']
+
+    bld.install_files(os.path.join(bld.env['DATADIR'], 'powerdaw'), tools.find_node('audiocheck.lua'))
