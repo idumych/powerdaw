@@ -616,16 +616,24 @@ public:
 		if (!ar || !visible.IsValid () || visible.Width () < 1) {
 			return;
 		}
-		double spp     = _session->nominal_sample_rate () / _pps;
-		int    npeaks  = (int)visible.Width () + 1;
-		std::vector<PeakData> peaks (npeaks);
-		samplecnt_t offset = (samplecnt_t)((visible.left - r.left) * spp);
-		samplecnt_t got    = ar->read_peaks (&peaks[0], npeaks, offset, (samplecnt_t)(npeaks * spp), 0, spp);
+		/* Columns count from the region's start, so redrawing a few gives the same as
+		 * redrawing all. The first and last ones read can be made from too few samples,
+		 * or empty (max -1, min 1): read two more on both sides. */
+		double      spp   = _session->nominal_sample_rate () / _pps;
+		int         first = std::max (0, (int)floorf (visible.left - r.left));
+		int         last  = (int)ceilf (visible.right - r.left);
+		int         from  = std::max (0, first - 2);
+		int         n     = last - from + 3;
+		std::vector<PeakData> peaks (n);
+		samplecnt_t got   = ar->read_peaks (&peaks[0], n, (samplecnt_t)(from * spp), (samplecnt_t)(n * spp), 0, spp);
 		float mid  = (r.top + 16 + r.bottom) / 2;
 		float half = (r.bottom - r.top - 18) / 2;
 		SetHighColor (225, 235, 250);
-		for (samplecnt_t i = 0; i < got && i < npeaks; ++i) {
-			float x  = visible.left + i;
+		for (samplecnt_t i = first - from; i < got && i <= last - from; ++i) {
+			if (peaks[i].max < peaks[i].min) {
+				continue;
+			}
+			float x  = r.left + from + i;
 			float hi = std::min (1.f, std::max (-1.f, peaks[i].max));
 			float lo = std::min (1.f, std::max (-1.f, peaks[i].min));
 			StrokeLine (BPoint (x, mid - hi * half), BPoint (x, mid - lo * half));
