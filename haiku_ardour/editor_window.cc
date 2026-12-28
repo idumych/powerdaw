@@ -1,0 +1,766 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: the editor window
+ * (transport bar, track headers, timeline). GPL-2.0-or-later, like Ardour.
+ */
+#include "app.h"
+#include "windows.h"
+
+#include <Button.h>
+#include <ControlLook.h>
+#include <LayoutBuilder.h>
+#include <Menu.h>
+#include <MenuBar.h>
+#include <MenuItem.h>
+#include <MessageRunner.h>
+#include <Region.h>
+#include <ScrollBar.h>
+#include <Slider.h>
+#include <SpaceLayoutItem.h>
+#include <StringView.h>
+#include <TextView.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include "ardour/audioengine.h"
+#include "ardour/audioregion.h"
+#include "ardour/audiosource.h"
+#include "ardour/file_source.h"
+
+#include <glibmm/fileutils.h>
+#include "ardour/location.h"
+#include "ardour/playlist.h"
+#include "ardour/region.h"
+#include "ardour/route.h"
+#include "ardour/session.h"
+#include "ardour/track.h"
+#include "ardour/utils.h"
+#include "temporal/tempo.h"
+#include "temporal/time.h"
+
+using namespace ARDOUR;
+
+static const float kRowHeight    = 56;
+static const float kRulerHeight  = 22;
+static const float kHeaderWidth  = 250;
+static const float kPixelsPerSec = 40; // shortcut: fixed zoom; add Cmd+wheel zoom when editing needs it
+
+enum {
+	kMsgPulse      = 'puls',
+	kMsgStart      = 'Tsta',
+	kMsgPlay       = 'Tply',
+	kMsgStop       = 'Tstp',
+	kMsgRecord     = 'Trec',
+	kMsgLoop       = 'Tlop',
+	kMsgAddAudio   = 'Aaud',
+	kMsgAddMidi    = 'Amid',
+	kMsgTrackRec   = 'Krec',
+	kMsgTrackMute  = 'Kmut',
+	kMsgTrackSolo  = 'Ksol',
+	kMsgTrackGain  = 'Kgai',
+	kMsgScroll     = 'Hscr',
+};
+
+RouteVector
+SortedRoutes (ARDOUR::Session* session, bool with_master)
+{
+	RouteVector                      out;
+	std::shared_ptr<Route>           master;
+	std::shared_ptr<RouteList const> routes = session->get_routes ();
+	for (auto const& r : *routes) {
+		if (r->is_auditioner () || r->is_monitor () || r->is_surround_master ()) {
+			continue;
+		}
+		if (r->is_master ()) {
+			master = r;
+			continue;
+		}
+		out.push_back (r);
+	}
+	std::sort (out.begin (), out.end (), [] (std::shared_ptr<Route> const& a, std::shared_ptr<Route> const& b) {
+		return a->presentation_info ().order () < b->presentation_info ().order ();
+	});
+	if (with_master && master) {
+		out.push_back (master);
+	}
+	return out;
+}
+
+/* Send a control change to the app thread (which owns the session event pool). */
+static void
+SetControl (std::shared_ptr<PBD::Controllable> c, double value)
+{
+	if (c) {
+		RunInApp ([c, value] { c->set_value (value, PBD::Controllable::NoGroup); });
+	}
+}
+
+/* ---- track header --------------------------------------------------------- */
+
+class TrackHeader : public BView
+{
+public:
+	TrackHeader (std::shared_ptr<Route> route, int32 index, BHandler* target)
+		: BView ("track_header", B_WILL_DRAW)
+		, _route (route)
+		, _track (std::dynamic_pointer_cast<Track> (route))
+		, _last_user (0)
+	{
+		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
+		SetExplicitSize (BSize (kHeaderWidth - 1, kRowHeight - 1));
+
+		_name = new BStringView ("name", route->name ().c_str ());
+		_name->SetFont (be_bold_font);
+		_name->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
+
+		_rec  = Toggle ("rec", "Record", kMsgTrackRec, index);
+		_mute = Toggle ("mute", "Mute", kMsgTrackMute, index);
+		_solo = Toggle ("solo", "Solo", kMsgTrackSolo, index);
+		_rec->SetEnabled (_track != NULL);
+
+		BMessage* gain = new BMessage (kMsgTrackGain);
+		gain->AddInt32 ("index", index);
+		_gain = new BSlider ("gain", NULL, gain, 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
+		_gain->SetModificationMessage (new BMessage (*gain));
+		_gain->SetExplicitMinSize (BSize (110, B_SIZE_UNSET));
+		_gain->SetToolTip ("Gain");
+		_gain->SetBarThickness (4);
+
+		BLayoutBuilder::Group<> (this, B_VERTICAL, 2)
+			.SetInsets (6, 3, 6, 3)
+			.AddGroup (B_HORIZONTAL, 3)
+				.Add (_name)
+				.Add (_gain)
+			.End ()
+			.AddGroup (B_HORIZONTAL, 3)
+				.Add (_rec)
+				.Add (_mute)
+				.Add (_solo)
+			.End ();
+
+		_targets.push_back (_rec);
+		_targets.push_back (_mute);
+		_targets.push_back (_solo);
+		_targets.push_back (_gain);
+		_target = target;
+		Sync ();
+	}
+
+	void AttachedToWindow () override
+	{
+		BView::AttachedToWindow ();
+		for (BControl* c : _targets) {
+			c->SetTarget (_target);
+		}
+	}
+
+	void Draw (BRect) override
+	{
+		SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
+		StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
+		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
+	}
+
+	void UserChanged () { _last_user = system_time (); }
+
+	void Sync ()
+	{
+		if (system_time () - _last_user < 500000) {
+			return; // let the engine apply the user's change first
+		}
+		if (_track) {
+			Set (_rec, _track->rec_enable_control ()->get_value () > 0);
+		}
+		Set (_mute, _route->mute_control ()->get_value () > 0);
+		Set (_solo, _route->solo_control ()->get_value () > 0);
+		{
+			int32 pos = lrint (1000 * gain_to_slider_position_with_max (_route->gain_control ()->get_value (), 2.0));
+			if (pos != _gain->Value ()) {
+				_gain->SetValue (pos);
+			}
+		}
+		if (_route->name () != _name->Text ()) {
+			_name->SetText (_route->name ().c_str ());
+		}
+	}
+
+	std::shared_ptr<Route> route () const { return _route; }
+	std::shared_ptr<Track> track () const { return _track; }
+	BSlider*               gain () const { return _gain; }
+
+private:
+	BButton* Toggle (const char* name, const char* label, uint32 what, int32 index)
+	{
+		BMessage* m = new BMessage (what);
+		m->AddInt32 ("index", index);
+		BButton* b = new BButton (name, label, m);
+		b->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
+		b->SetFont (be_plain_font);
+		return b;
+	}
+
+	static void Set (BButton* b, bool on)
+	{
+		if ((b->Value () == B_CONTROL_ON) != on) {
+			b->SetValue (on ? B_CONTROL_ON : B_CONTROL_OFF);
+		}
+	}
+
+	std::shared_ptr<Route> _route;
+	std::shared_ptr<Track> _track;
+	BStringView*           _name;
+	BButton*               _rec;
+	BButton*               _mute;
+	BButton*               _solo;
+	BSlider*               _gain;
+	std::vector<BControl*> _targets;
+	BHandler*              _target;
+	bigtime_t              _last_user;
+};
+
+/* ---- timeline ----------------------------------------------------------------- */
+
+class TimelineView : public BView
+{
+public:
+	TimelineView (ARDOUR::Session* session)
+		: BView ("timeline", B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE)
+		, _session (session)
+		, _scroll (0)
+		, _playhead_x (-1)
+	{
+		SetViewColor (B_TRANSPARENT_COLOR);
+		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
+	}
+
+	void SetRoutes (RouteVector const& routes) { _routes = routes; Invalidate (); }
+	void SetScroll (float x) { _scroll = x; Invalidate (); }
+	float Scroll () const { return _scroll; }
+
+	float X (samplepos_t s) const { return s * kPixelsPerSec / _session->nominal_sample_rate () - _scroll; }
+	samplepos_t Sample (float x) const
+	{
+		double s = (x + _scroll) * _session->nominal_sample_rate () / kPixelsPerSec;
+		return s < 0 ? 0 : (samplepos_t)s;
+	}
+
+	/* the session's length in pixels, with room after the last region */
+	float ContentWidth () const
+	{
+		samplepos_t end = 0;
+		for (auto const& r : _routes) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
+			if (t && t->playlist ()) {
+				std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
+				for (auto const& reg : *regions) {
+					end = std::max (end, reg->position_sample () + reg->length_samples ());
+				}
+			}
+		}
+		end = std::max (end, _session->audible_sample ());
+		return std::max<float> (60.f, end / (float)_session->nominal_sample_rate () + 10.f) * kPixelsPerSec;
+	}
+
+	/* changes when regions are added, moved, resized or removed */
+	uint64 RegionSignature () const
+	{
+		uint64 sig = _routes.size ();
+		for (auto const& r : _routes) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
+			if (t && t->playlist ()) {
+				std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
+				for (auto const& reg : *regions) {
+					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted ();
+				}
+			}
+		}
+		return sig;
+	}
+
+	/* redraw only the old and new playhead columns while rolling */
+	void MovePlayhead ()
+	{
+		float x = floorf (X (_session->audible_sample ()));
+		if (x != _playhead_x) {
+			if (_playhead_x >= 0) {
+				Invalidate (BRect (_playhead_x - 1, 0, _playhead_x + 1, Bounds ().bottom));
+			}
+			Invalidate (BRect (x - 1, 0, x + 1, Bounds ().bottom));
+		}
+	}
+
+	void Draw (BRect update) override
+	{
+		BRect     b    = Bounds ();
+		rgb_color base = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
+		rgb_color line = tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT);
+
+		/* ruler */
+		BRect ruler (b.left, 0, b.right, kRulerHeight - 1);
+		SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
+		FillRect (ruler & update);
+		SetHighUIColor (B_PANEL_TEXT_COLOR);
+		SetFont (be_plain_font);
+		SetFontSize (be_plain_font->Size () * 0.85);
+		for (int sec = std::max (0, (int)(_scroll / kPixelsPerSec)); ; ++sec) {
+			float x = sec * kPixelsPerSec - _scroll;
+			if (x > b.right) {
+				break;
+			}
+			bool major = sec % 5 == 0;
+			StrokeLine (BPoint (x, kRulerHeight - (major ? 9 : 4)), BPoint (x, kRulerHeight - 1));
+			if (major) {
+				BString label;
+				label.SetToFormat ("%d:%02d", sec / 60, sec % 60);
+				DrawString (label, BPoint (x + 3, kRulerHeight - 8));
+			}
+		}
+		SetHighColor (line);
+		StrokeLine (BPoint (b.left, kRulerHeight - 1), BPoint (b.right, kRulerHeight - 1));
+
+		/* rows and regions */
+		float y = kRulerHeight;
+		for (size_t i = 0; i < _routes.size (); ++i, y += kRowHeight) {
+			BRect row (b.left, y, b.right, y + kRowHeight - 1);
+			SetHighColor (i % 2 ? tint_color (base, 1.04) : base);
+			FillRect (row & update);
+			SetHighColor (line);
+			StrokeLine (row.LeftBottom (), row.RightBottom ());
+
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
+			if (!t || !t->playlist ()) {
+				continue;
+			}
+			std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
+				for (auto const& reg : *regions) {
+				BRect r (X (reg->position_sample ()), y + 3,
+				         X (reg->position_sample () + reg->length_samples ()) - 1, y + kRowHeight - 5);
+				if (!r.Intersects (update)) {
+					continue;
+				}
+				rgb_color fill = { 96, 140, 190, 255 };
+				if (reg->muted ()) {
+					fill = (rgb_color) { 160, 160, 160, 255 };
+				}
+				SetHighColor (fill);
+				FillRoundRect (r, 3, 3);
+				SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
+				StrokeRoundRect (r, 3, 3);
+				DrawWaveform (reg, r, update);
+				SetHighColor (255, 255, 255);
+				PushState ();
+				BRegion clip (r.InsetByCopy (2, 0));
+				ConstrainClippingRegion (&clip);
+				DrawString (reg->name ().c_str (), BPoint (r.left + 4, r.top + 13));
+				PopState ();
+			}
+		}
+		if (y <= b.bottom) {
+			SetHighColor (tint_color (base, B_DARKEN_1_TINT));
+			FillRect (BRect (b.left, y, b.right, b.bottom) & update);
+		}
+
+		/* loop range on the ruler */
+		Location* loop = _session->locations ()->auto_loop_location ();
+		if (loop) {
+			float l = X (loop->start_sample ()), r = X (loop->end_sample ());
+			SetHighColor (90, 170, 90);
+			FillRect (BRect (l, 1, r, 4) & update);
+		}
+
+		/* playhead */
+		_playhead_x = floorf (X (_session->audible_sample ()));
+		SetHighColor (_session->actively_recording () ? (rgb_color) { 220, 40, 40, 255 } : (rgb_color) { 230, 60, 40, 255 });
+		StrokeLine (BPoint (_playhead_x, 0), BPoint (_playhead_x, b.bottom));
+	}
+
+	/* peaks of the first channel, one column per pixel, from the peak files
+	 * libardour keeps next to the sources */
+	void DrawWaveform (std::shared_ptr<Region> const& reg, BRect r, BRect update)
+	{
+		std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion> (reg);
+		BRect visible = r & update;
+		if (!ar || !visible.IsValid () || visible.Width () < 1) {
+			return;
+		}
+		/* draw only once the peak file exists (libardour writes it after capture) */
+		std::shared_ptr<FileSource> fs = std::dynamic_pointer_cast<FileSource> (ar->audio_source (0));
+		if (!fs || !Glib::file_test (_session->construct_peak_filepath (fs->path (), true), Glib::FILE_TEST_EXISTS)) {
+			return;
+		}
+		double spp     = _session->nominal_sample_rate () / kPixelsPerSec;
+		int    npeaks  = (int)visible.Width () + 1;
+		std::vector<PeakData> peaks (npeaks);
+		samplecnt_t offset = (samplecnt_t)((visible.left - r.left) * spp);
+		samplecnt_t got    = ar->read_peaks (&peaks[0], npeaks, offset, (samplecnt_t)(npeaks * spp), 0, spp);
+		float mid  = (r.top + 16 + r.bottom) / 2;
+		float half = (r.bottom - r.top - 18) / 2;
+		SetHighColor (225, 235, 250);
+		for (samplecnt_t i = 0; i < got && i < npeaks; ++i) {
+			float x  = visible.left + i;
+			float hi = std::min (1.f, std::max (-1.f, peaks[i].max));
+			float lo = std::min (1.f, std::max (-1.f, peaks[i].min));
+			StrokeLine (BPoint (x, mid - hi * half), BPoint (x, mid - lo * half));
+		}
+	}
+
+	void MouseDown (BPoint where) override
+	{
+		/* click to move the playhead */
+		samplepos_t     s       = Sample (where.x);
+		ARDOUR::Session* session = _session;
+		RunInApp ([session, s] { session->request_locate (s); });
+		MakeFocus (true);
+	}
+
+private:
+	ARDOUR::Session* _session;
+	RouteVector      _routes;
+	float            _scroll;
+	float            _playhead_x;
+};
+
+/* ---- editor window ------------------------------------------------------- */
+
+static BMenuItem*
+Item (const char* label, uint32 what, char shortcut = 0, uint32 modifiers = 0, BHandler* target = NULL)
+{
+	BMenuItem* item = new BMenuItem (label, new BMessage (what), shortcut, modifiers);
+	if (target) {
+		item->SetTarget (target);
+	}
+	return item;
+}
+
+EditorWindow::EditorWindow (ARDOUR::Session* session)
+	: BWindow (BRect (60, 60, 1100, 640), "Ardour", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
+	, _session (session)
+	, _runner (NULL)
+	, _was_dirty (false)
+	, _region_signature (0)
+{
+	BMenuBar* bar  = new BMenuBar ("menu");
+	BMenu*    file = new BMenu ("File");
+	file->AddItem (Item ("New session…", kMsgNewSession, 'N', 0, be_app));
+	file->AddItem (Item ("Open session…", kMsgOpenSession, 'O', 0, be_app));
+	file->AddSeparatorItem ();
+	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
+	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
+	file->AddSeparatorItem ();
+	file->AddItem (Item ("Quit", B_QUIT_REQUESTED, 'Q', 0, be_app));
+	bar->AddItem (file);
+
+	BMenu* track = new BMenu ("Track");
+	track->AddItem (Item ("Add audio track…", kMsgAddAudio, 'T', B_SHIFT_KEY));
+	track->AddItem (Item ("Add MIDI track…", kMsgAddMidi));
+	bar->AddItem (track);
+
+	BMenu* transport = new BMenu ("Transport");
+	transport->AddItem (Item ("Play", kMsgPlay));
+	transport->AddItem (Item ("Stop", kMsgStop));
+	transport->AddItem (Item ("Go to start", kMsgStart));
+	transport->AddItem (Item ("Record", kMsgRecord, 'R', B_SHIFT_KEY));
+	transport->AddItem (Item ("Loop", kMsgLoop, 'L', B_SHIFT_KEY));
+	bar->AddItem (transport);
+
+	BMenu* window = new BMenu ("Window");
+	window->AddItem (Item ("Mixer", kMsgShowMixer, 'M', B_SHIFT_KEY, be_app));
+	bar->AddItem (window);
+
+	BButton* start = new BButton ("start", "Go to start", new BMessage (kMsgStart));
+	_play          = new BButton ("play", "Play", new BMessage (kMsgPlay));
+	BButton* stop  = new BButton ("stop", "Stop", new BMessage (kMsgStop));
+	_record        = new BButton ("record", "Record", new BMessage (kMsgRecord));
+	_loop          = new BButton ("loop", "Loop", new BMessage (kMsgLoop));
+	_play->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
+	_record->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
+	_loop->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
+
+	_clock = new BStringView ("clock", "");
+	BFont mono (be_fixed_font);
+	mono.SetSize (be_plain_font->Size () * 1.4);
+	_clock->SetFont (&mono);
+	_clock->SetExplicitMinSize (BSize (mono.StringWidth ("0000|00|0000   00:00:00:00") + 8, B_SIZE_UNSET));
+
+	_timeline = new TimelineView (session);
+	_hscroll  = new BScrollBar ("hscroll", NULL, 0, 1000, B_HORIZONTAL);
+
+	BGroupView* headers = new BGroupView (B_VERTICAL, 0);
+	_headers = headers->GroupLayout ();
+	headers->SetExplicitMaxSize (BSize (kHeaderWidth, B_SIZE_UNLIMITED));
+	headers->SetExplicitMinSize (BSize (kHeaderWidth, B_SIZE_UNSET));
+	_headers->AddItem (BSpaceLayoutItem::CreateVerticalStrut (kRulerHeight));
+	_headers->AddItem (BSpaceLayoutItem::CreateGlue ());
+
+	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
+		.Add (bar)
+		.AddGroup (B_HORIZONTAL)
+			.SetInsets (B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING, B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING)
+			.Add (start)
+			.Add (_play)
+			.Add (stop)
+			.Add (_record)
+			.Add (_loop)
+			.AddStrut (12)
+			.Add (_clock)
+			.AddGlue ()
+		.End ()
+		.AddGroup (B_HORIZONTAL, 0)
+			.Add (headers)
+			.AddGroup (B_VERTICAL, 0)
+				.Add (_timeline)
+				.Add (_hscroll)
+			.End ()
+		.End ();
+
+	BMessage frame;
+	BRect    saved;
+	if (App::Get ()->Settings ().FindRect ("editor_frame", &saved) == B_OK) {
+		MoveTo (saved.LeftTop ());
+		ResizeTo (saved.Width (), saved.Height ());
+	}
+
+	RebuildTracks ();
+	UpdateTitle ();
+	BMessage pulse (kMsgPulse);
+	_runner = new BMessageRunner (BMessenger (this), &pulse, 40000); // 25 Hz
+}
+
+EditorWindow::~EditorWindow ()
+{
+	delete _runner;
+}
+
+void
+EditorWindow::UpdateTitle ()
+{
+	BString title;
+	title.SetToFormat ("%s%s - Ardour", _session->dirty () ? "*" : "", _session->name ().c_str ());
+	SetTitle (title);
+	_was_dirty = _session->dirty ();
+}
+
+void
+EditorWindow::RebuildTracks ()
+{
+	for (TrackHeader* h : _header_views) {
+		h->RemoveSelf ();
+		delete h;
+	}
+	_header_views.clear ();
+	_routes = SortedRoutes (_session, false);
+	int32 index = 0;
+	for (auto const& r : _routes) {
+		TrackHeader* h = new TrackHeader (r, index, this);
+		/* after the ruler strut, before the glue */
+		_headers->AddView (index + 1, h);
+		_header_views.push_back (h);
+		++index;
+	}
+	_timeline->SetRoutes (_routes);
+}
+
+void
+EditorWindow::Pulse ()
+{
+	Temporal::TempoMap::fetch ();
+
+	if (SortedRoutes (_session, false) != _routes) {
+		RebuildTracks ();
+	}
+	for (TrackHeader* h : _header_views) {
+		h->Sync ();
+	}
+
+	samplepos_t     pos = _session->audible_sample ();
+	Timecode::Time  tc;
+	_session->sample_to_timecode (pos, tc, true, false);
+	Temporal::BBT_Time bbt = Temporal::TempoMap::use ()->bbt_at (Temporal::timepos_t (pos));
+	BString text;
+	text.SetToFormat ("%03d|%02d|%04d   %s%02u:%02u:%02u:%02u", bbt.bars, bbt.beats, bbt.ticks,
+	                  tc.negative ? "-" : "", tc.hours, tc.minutes, tc.seconds, tc.frames);
+	if (text != _clock->Text ()) {
+		_clock->SetText (text);
+	}
+
+	bool rolling = _session->transport_rolling ();
+	if ((_play->Value () == B_CONTROL_ON) != rolling) {
+		_play->SetValue (rolling);
+	}
+	bool rec = _session->record_status () != Disabled;
+	if ((_record->Value () == B_CONTROL_ON) != rec) {
+		_record->SetValue (rec);
+	}
+	bool loop = _session->get_play_loop ();
+	if ((_loop->Value () == B_CONTROL_ON) != loop) {
+		_loop->SetValue (loop);
+	}
+
+	/* horizontal scrolling over the session's length; follow the playhead */
+	float width   = _timeline->ContentWidth ();
+	float visible = _timeline->Bounds ().Width ();
+	_hscroll->SetRange (0, std::max (0.f, width - visible));
+	_hscroll->SetProportion (std::min (1.f, visible / width));
+	_hscroll->SetSteps (kPixelsPerSec, visible * 0.9);
+	float x = _timeline->X (pos) + _hscroll->Value ();
+	if (rolling && (x > _hscroll->Value () + visible * 0.9 || x < _hscroll->Value ())) {
+		_hscroll->SetValue (x - visible * 0.1);
+	}
+	if (_hscroll->Value () != _timeline->Scroll ()) {
+		_timeline->SetScroll (_hscroll->Value ());
+	} else if (_session->actively_recording () || _timeline->RegionSignature () != _region_signature) {
+		_region_signature = _timeline->RegionSignature ();
+		_timeline->Invalidate (); // regions grow while recording, or changed
+	} else {
+		_timeline->MovePlayhead ();
+	}
+
+	if (_session->dirty () != _was_dirty) {
+		UpdateTitle ();
+	}
+}
+
+bool
+TransportKey (ARDOUR::Session* session, BMessage* msg)
+{
+	if (msg->what != B_KEY_DOWN) {
+		return false;
+	}
+	int32       mods  = 0;
+	const char* bytes = NULL;
+	msg->FindInt32 ("modifiers", &mods);
+	msg->FindString ("bytes", &bytes);
+	if (!bytes || (mods & (B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY))) {
+		return false;
+	}
+	if (bytes[0] == ' ') {
+		RunInApp ([session] {
+			if (session->transport_rolling ()) {
+				session->request_stop ();
+			} else {
+				session->request_roll (TRS_UI);
+			}
+		});
+		return true;
+	}
+	if (bytes[0] == B_HOME) {
+		RunInApp ([session] { session->goto_start (); });
+		return true;
+	}
+	return false;
+}
+
+void
+EditorWindow::DispatchMessage (BMessage* msg, BHandler* handler)
+{
+	/* keys typed into a text field stay there */
+	if (dynamic_cast<BTextView*> (CurrentFocus ()) == NULL && TransportKey (_session, msg)) {
+		return;
+	}
+	BWindow::DispatchMessage (msg, handler);
+}
+
+void
+EditorWindow::MessageReceived (BMessage* msg)
+{
+	ARDOUR::Session* session = _session;
+	switch (msg->what) {
+		case kMsgPulse:
+			Pulse ();
+			break;
+
+		case kMsgStart:
+			RunInApp ([session] { session->goto_start (); });
+			break;
+
+		case kMsgPlay:
+			if (session->transport_rolling ()) {
+				/* the Play toggle was clicked again */
+				RunInApp ([session] { session->request_stop (); });
+			} else {
+				RunInApp ([session] { session->request_roll (TRS_UI); });
+			}
+			break;
+
+		case kMsgStop:
+			RunInApp ([session] { session->request_stop (); });
+			break;
+
+		case kMsgRecord:
+			RunInApp ([session] {
+				if (session->record_status () != Disabled) {
+					session->disable_record (false);
+				} else {
+					session->maybe_enable_record ();
+				}
+			});
+			break;
+
+		case kMsgLoop:
+			RunInApp ([session] {
+				if (session->get_play_loop ()) {
+					session->request_play_loop (false, true);
+					return;
+				}
+				if (!session->locations ()->auto_loop_location ()) {
+					/* no loop range yet: loop the session so far (at least 4 s) */
+					samplepos_t end = std::max (session->current_end_sample (), (samplepos_t)(4 * session->nominal_sample_rate ()));
+					Location*   loc = new Location (*session, Temporal::timepos_t (0), Temporal::timepos_t (end), "Loop", Location::IsAutoLoop);
+					session->locations ()->add (loc, true);
+					session->set_auto_loop_location (loc);
+				}
+				session->request_play_loop (true, true);
+				if (!session->transport_rolling ()) {
+					session->request_roll (TRS_UI);
+				}
+			});
+			break;
+
+		case kMsgAddAudio:
+		case kMsgAddMidi:
+			(new AddTrackWindow (this, _session, msg->what == kMsgAddMidi))->Show ();
+			break;
+
+		case kMsgTrackRec:
+		case kMsgTrackMute:
+		case kMsgTrackSolo:
+		case kMsgTrackGain: {
+			int32 index = -1;
+			msg->FindInt32 ("index", &index);
+			if (index < 0 || index >= (int32)_header_views.size ()) {
+				break;
+			}
+			TrackHeader* h = _header_views[index];
+			/* the value at click time: a sync pulse may have reset the button since */
+			int32  value = 0;
+			msg->FindInt32 ("be:value", &value);
+			double on = value == B_CONTROL_ON ? 1 : 0;
+			h->UserChanged ();
+			if (msg->what == kMsgTrackRec && h->track ()) {
+				SetControl (h->track ()->rec_enable_control (), on);
+			} else if (msg->what == kMsgTrackMute) {
+				SetControl (h->route ()->mute_control (), on);
+			} else if (msg->what == kMsgTrackSolo) {
+				SetControl (h->route ()->solo_control (), on);
+			} else if (msg->what == kMsgTrackGain) {
+				SetControl (h->route ()->gain_control (), slider_position_to_gain_with_max (h->gain ()->Value () / 1000.0, 2.0));
+			}
+			break;
+		}
+
+		default:
+			BWindow::MessageReceived (msg);
+	}
+}
+
+bool
+EditorWindow::QuitRequested ()
+{
+	/* closing the session window closes the session (the app asks to save) */
+	BMessage closed (kMsgWindowClosed);
+	closed.AddInt32 ("which", 'edit');
+	closed.AddRect ("frame", Frame ());
+	be_app->PostMessage (&closed);
+	be_app->PostMessage (kMsgCloseSession);
+	return false;
+}

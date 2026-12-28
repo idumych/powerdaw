@@ -1,0 +1,55 @@
+# Native Renku OS front end
+
+A BeAPI front end for Ardour's engine on Renku OS (and Haiku): BWindows, BViews
+and BMenus over libardour, instead of the GTK front end. It's built with the
+rest of Ardour when you configure with `--no-gui` on Haiku/Renku
+(`tools/renku/configure.sh`), and installed as `lib/ardour9/Ardour`, started through
+the `ardour9-native` launcher.
+
+The audio backend is chosen by name: `ARDOUR_BACKEND` (default `None (Dummy)`,
+with its `Sine Wave` input), and `ARDOUR_DEVICE` for the device. The Media Kit
+backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
+
+## Status
+
+| Area | State | Notes |
+|---|---|---|
+| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions and window frames kept in `~/config/settings/Ardour_native_settings` |
+| Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
+| Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (no instrument yet) |
+| Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; fixed zoom |
+| Editor: waveforms | Code in, not seen | Drawn from Ardour's peak files, but no peak files are written on Renku yet, so regions show without waveforms |
+| Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
+| Not started | — | Editing (select, move, trim, split, undo), plugins and their windows, routing, export, MIDI editing, zoom, vertical scrolling, About, Settings, a package |
+
+Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
+QEMU's pointer and keyboard): create a session, add two tracks, arm them, record
+from the sine input, stop, see the regions, play them back with the playhead
+moving and the meters showing the level, move a fader, mute, save, quit,
+reopen from the recent list and through the open panel. Screenshots are in
+`shots/`.
+
+## Haiku HIG check
+
+- Menus: sentence case, `…` only before windows that ask for input, Cmd+N/O/W/S/Q
+  as the reserved table says (also in the start window). Shift-Cmd+T adds a
+  track, Shift-Cmd+R arms recording, Shift-Cmd+L loops, Shift-Cmd+M opens the
+  mixer.
+- Deviations:
+  - No About window and no Settings window yet.
+  - Quit is at the bottom of File (the system apps' convention); there's no app menu.
+  - The window title shows "*" for unsaved changes (Ardour's convention), not the
+    system's.
+  - The track header's gain slider has no end labels (no room); the mixer's
+    faders have them.
+  - Space and Home are bare-key shortcuts (Ardour's), handled only when the focus
+    isn't a text field.
+  - Not checked yet: Tab order through every control, and a 15 pt system font.
+  - The launcher sets the library paths; Tracker and Deskbar can't start the
+    installed binary directly yet.
+
+## Icon
+
+`tools/make-icon.py` draws this front end's own icon (a mixing-desk tile with
+three faders and a record lamp) as HVIF; `icon.rdef` is its output. It is not
+Ardour's logo.

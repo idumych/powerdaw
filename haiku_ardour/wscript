@@ -1,0 +1,59 @@
+#!/usr/bin/env python
+# Native BeAPI front end (Haiku / Renku OS only).
+from waflib.extras import autowaf as autowaf
+from waflib import Task
+import os
+import sys
+
+sources = [
+        'app.cc',
+        'dialogs.cc',
+        'editor_window.cc',
+        'mixer_window.cc',
+]
+
+def options(opt):
+    pass
+
+def configure(conf):
+    pass
+
+def build(bld):
+    if not sys.platform.startswith('haiku'):
+        return
+
+    obj = bld (features = 'cxx c cxxprogram')
+    obj.cxxflags     = [ '-fvisibility=default' ]
+    obj.source       = sources
+    obj.target       = 'Ardour'
+    obj.includes     = ['.', '../libs']
+    obj.use          = [ 'libpbd', 'libardour', 'libardour_cp', 'libtemporal', 'libmidipp' ]
+    obj.defines      = [
+        'VERSIONSTRING="' + bld.env['VERSION'] + '"',
+        'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',
+        ]
+    obj.uselib       = 'UUID FLAC GLIBMM GIOMM GTHREAD OGG CURL XML'
+    obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
+    if bld.is_defined('HAVE_USB'):
+        obj.uselib  += ' USB'
+    obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation' ]
+    obj.install_path = os.path.join(bld.env['LIBDIR'])
+
+    # resources: rc compiles the .rdef files, xres adds them to the binary
+    rsrc = bld(rule = 'rc -o ${TGT} ${SRC}',
+               source = ['Ardour.rdef', 'icon.rdef'],
+               target = 'Ardour.rsrc')
+    bld(rule = 'xres -o ${SRC[0].abspath()} ${SRC[1].abspath()} && mimeset -f ${SRC[0].abspath()} && touch ${TGT}',
+        source = ['Ardour', 'Ardour.rsrc'],
+        target = 'Ardour.resources-added',
+        after  = ['cxxprogram'])
+
+    # launcher: sets the library and data paths like the other tools' wrappers
+    obj              = bld(features = 'subst')
+    obj.source       = 'ardour-native.sh.in'
+    obj.target       = 'ardour' + bld.env['MAJOR'] + '-native'
+    obj.chmod        = 0o755
+    obj.install_path = bld.env['BINDIR']
+    obj.LIBDIR       = os.path.normpath(bld.env['DLLDIR'])
+    obj.DATADIR      = os.path.normpath(bld.env['DATADIR'])
+    obj.CONFDIR      = os.path.normpath(bld.env['CONFDIR'])

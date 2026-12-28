@@ -1,0 +1,110 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku.
+ * GPL-2.0-or-later, like the rest of Ardour.
+ */
+#pragma once
+
+#include <Application.h>
+#include <Message.h>
+#include <Rect.h>
+#include <String.h>
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "pbd/event_loop.h"
+#include "pbd/rwlock.h"
+#include "pbd/signals.h"
+
+namespace ARDOUR { class Session; }
+
+class BFilePanel;
+class EditorWindow;
+class MixerWindow;
+class StartWindow;
+
+enum {
+	kMsgNewSession     = 'Nnew', // show the "New session" window
+	kMsgOpenSession    = 'Nopn', // show the open panel
+	kMsgOpenPath       = 'Opth', // "path": session folder
+	kMsgCreateSession  = 'Ccrt', // "name", "folder", "rate"
+	kMsgSave           = 'Nsav',
+	kMsgCloseSession   = 'Ncls',
+	kMsgShowMixer      = 'Wmix',
+	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
+	kMsgSessionChanged = 'Sses', // to windows: session opened or closed
+	kMsgRoutesChanged  = 'Srts', // to windows: tracks added or removed
+	kMsgWindowClosed   = 'Wcls', // "which": 'edit' or 'mixr'
+};
+
+/* PBD::EventLoop on the BApplication's thread: libardour signals connected with
+ * this loop arrive as kMsgRunSlot messages and run on the app thread. */
+class BeEventLoop : public PBD::EventLoop
+{
+public:
+	BeEventLoop () : PBD::EventLoop ("gui") {}
+	bool call_slot (InvalidationRecord*, const std::function<void()>&) override;
+	PBD::RWLock& slot_invalidation_rwlock () override { return _lock; }
+	void run (BMessage*);
+
+private:
+	PBD::RWLock _lock;
+};
+
+/* Run f on the app thread, the only thread that talks to the session
+ * (it owns the SessionEvent pool that requests need). Safe from any thread. */
+void RunInApp (std::function<void()> f);
+
+class App : public BApplication
+{
+public:
+	App ();
+	~App ();
+
+	void ReadyToRun () override;
+	void ArgvReceived (int32 argc, char** argv) override;
+	void RefsReceived (BMessage*) override;
+	void MessageReceived (BMessage*) override;
+	bool QuitRequested () override;
+
+	ARDOUR::Session* Session () const { return _session; }
+	BeEventLoop*     EventLoop () { return &_loop; }
+
+	BMessage& Settings () { return _settings; }
+	const std::vector<std::string>& Recent () const { return _recent; }
+
+	static App* Get () { return static_cast<App*> (be_app); }
+
+private:
+	bool StartEngine (uint32 rate);
+	void OpenSession (const std::string& folder);
+	void CreateSession (const std::string& name, const std::string& folder, uint32 rate);
+	bool CloseSession (bool ask);
+	void SessionReady (ARDOUR::Session*, const std::string& folder);
+	void ShowStart ();
+	void ShowEditor ();
+	void ShowMixer ();
+	void Broadcast (uint32 what);
+	void AddRecent (const std::string& folder);
+	void LoadSettings ();
+	void SaveSettings ();
+	void Alert (const char* text);
+
+	BeEventLoop       _loop;
+	ARDOUR::Session*  _session;
+	std::string       _session_folder;
+	PBD::ScopedConnectionList _session_connections;
+	PBD::ScopedConnectionList _engine_connections;
+
+	StartWindow*  _start;
+	EditorWindow* _editor;
+	MixerWindow*  _mixer;
+	BFilePanel*   _open_panel;
+	std::string   _argv_session;
+
+	BMessage                 _settings; // "editor_frame", "mixer_frame" BRects
+	std::vector<std::string> _recent;
+};
+
+std::string SessionDisplayName (const std::string& folder);

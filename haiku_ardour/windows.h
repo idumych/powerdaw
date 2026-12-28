@@ -1,0 +1,123 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku.
+ * GPL-2.0-or-later, like the rest of Ardour.
+ */
+#pragma once
+
+#include <Window.h>
+
+#include <memory>
+#include <vector>
+
+namespace ARDOUR { class Session; class Route; }
+
+class BButton;
+class BListView;
+class BMenuField;
+class BMessageRunner;
+class BStringView;
+class BTextControl;
+class BGroupLayout;
+class BScrollBar;
+class TimelineView;
+class TrackHeader;
+class MixerStrip;
+
+typedef std::vector<std::shared_ptr<ARDOUR::Route> > RouteVector;
+
+/* the session's routes in presentation order; with_master adds the master bus */
+RouteVector SortedRoutes (ARDOUR::Session*, bool with_master);
+
+/* Space starts and stops the transport, Home goes to the start: true if handled */
+bool TransportKey (ARDOUR::Session*, BMessage*);
+
+/* Shown when no session is open: new, open, and the recent sessions. */
+class StartWindow : public BWindow
+{
+public:
+	StartWindow ();
+	void MessageReceived (BMessage*) override;
+	bool QuitRequested () override;
+
+private:
+	BListView* _recent;
+	BButton*   _open_recent;
+};
+
+/* File ▸ New session…: a name, the parent folder and the sample rate. */
+class NewSessionWindow : public BWindow
+{
+public:
+	NewSessionWindow ();
+	void MessageReceived (BMessage*) override;
+
+private:
+	BTextControl* _name;
+	BTextControl* _folder;
+	BMenuField*   _rate;
+};
+
+/* Track ▸ Add audio track… / Add MIDI track… */
+class AddTrackWindow : public BWindow
+{
+public:
+	AddTrackWindow (BWindow* parent, ARDOUR::Session*, bool midi);
+	void MessageReceived (BMessage*) override;
+
+private:
+	ARDOUR::Session* _session;
+	bool             _midi;
+	BTextControl*    _name;
+	BTextControl*    _count;
+	BMenuField*      _channels;
+};
+
+/* The session window: transport, track headers and the timeline. */
+class EditorWindow : public BWindow
+{
+public:
+	EditorWindow (ARDOUR::Session*);
+	~EditorWindow ();
+	void MessageReceived (BMessage*) override;
+	void DispatchMessage (BMessage*, BHandler*) override;
+	bool QuitRequested () override;
+
+private:
+	void Pulse ();
+	void RebuildTracks ();
+	void UpdateTitle ();
+
+	ARDOUR::Session* _session;
+	BMessageRunner*  _runner;
+	BButton*         _record;
+	BButton*         _loop;
+	BButton*         _play;
+	BStringView*     _clock;
+	BGroupLayout*    _headers;
+	TimelineView*    _timeline;
+	BScrollBar*      _hscroll;
+	std::vector<TrackHeader*> _header_views;
+	RouteVector      _routes;
+	bool             _was_dirty;
+	uint64           _region_signature;
+};
+
+/* Window ▸ Mixer: one strip per track, then the master bus. */
+class MixerWindow : public BWindow
+{
+public:
+	MixerWindow (ARDOUR::Session*);
+	~MixerWindow ();
+	void MessageReceived (BMessage*) override;
+	void DispatchMessage (BMessage*, BHandler*) override;
+	bool QuitRequested () override;
+
+private:
+	void Rebuild ();
+
+	ARDOUR::Session* _session;
+	BMessageRunner*  _runner;
+	BGroupLayout*    _strips;
+	std::vector<MixerStrip*> _strip_views;
+	RouteVector      _routes;
+};
