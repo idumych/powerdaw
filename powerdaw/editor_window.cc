@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "ardour/audioengine.h"
 #include "ardour/audioregion.h"
@@ -992,6 +993,28 @@ TransportKey (ARDOUR::Session* session, BMessage* msg)
 	if (bytes[0] == B_HOME) {
 		RunInApp ([session] { session->goto_start (); });
 		return true;
+	}
+	return false;
+}
+
+bool
+EditorShortcut (BMessage* msg)
+{
+	int32       mods  = 0;
+	const char* bytes = NULL;
+	if (msg->what != B_KEY_DOWN || msg->FindInt32 ("modifiers", &mods) != B_OK || !(mods & B_COMMAND_KEY)
+	    || msg->FindString ("bytes", &bytes) != B_OK || !bytes || strchr ("wWqQ", bytes[0])) {
+		return false; // every window has its own Close and Quit
+	}
+	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
+		EditorWindow* w = dynamic_cast<EditorWindow*> (be_app->WindowAt (i));
+		if (w) {
+			/* to its preferred handler and without this window's views: a BWindow
+			 * looks for shortcuts only in keys that went to its focus */
+			BMessage key (*msg);
+			key.RemoveName ("_token");
+			return BMessenger (NULL, w).SendMessage (&key) == B_OK;
+		}
 	}
 	return false;
 }

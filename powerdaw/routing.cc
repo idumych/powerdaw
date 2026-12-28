@@ -488,6 +488,13 @@ public:
 		CenterOnScreen ();
 	}
 
+	void DispatchMessage (BMessage* msg, BHandler* handler) override
+	{
+		if (!EditorShortcut (msg)) {
+			BWindow::DispatchMessage (msg, handler);
+		}
+	}
+
 	Route* const route; // only compared
 };
 
