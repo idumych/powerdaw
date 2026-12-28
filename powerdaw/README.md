@@ -23,7 +23,8 @@ backend will plug in as `ARDOUR_BACKEND="Media Kit"`.
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; fixed zoom |
 | Editor: waveforms | Works | Linear peaks of the first channel; quiet material is a thin band at the default track height |
 | Mixer | Works | One strip per track and the master: fader with dB readout, pan, peak meter, Mute, Solo |
-| Not started | — | Editing (select, move, trim, split, undo), plugins and their windows, routing, export, MIDI editing, zoom, vertical scrolling, About, Settings, a package |
+| Editor: editing | Works | Click selects a region, drag moves it along its track, S splits at the playhead (the selected region, else all under it), Delete removes it; Edit ▸ Undo/Redo (Alt+Z, Alt+Shift+Z) |
+| Not started | — | Trimming and moving between tracks, plugins and their windows, routing, export, MIDI editing, zoom, vertical scrolling, About, Settings, a package |
 
 Tested on Renku x86_64 in QEMU with the dummy backend (input scripted with
 QEMU's pointer and keyboard): create a session, add two tracks, arm them, record
