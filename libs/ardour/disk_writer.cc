@@ -588,6 +588,11 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				}
 
 				_midi_write_source->mark_write_starting_now (start, _capture_captured);
+
+				/* A note-off without a note-on becomes a note from the start of
+				 * the source (see Evoral::Sequence): right for a note that is held
+				 * while recording starts there, not when joining a loop later on. */
+				memset (_captured_notes, _capture_captured > 0 ? 0 : -1, sizeof (_captured_notes));
 			}
 
 			_samples_pending_write.store (0);
@@ -728,6 +733,18 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				}
 
 				if (!filter || !filter->filter(ev.buffer(), ev.size())) {
+
+					if (ev.is_note_on() || ev.is_note_off()) {
+						int8_t& sounding (_captured_notes[ev.channel()][ev.note() & 0x7f]);
+						if (ev.is_note_on() && ev.velocity() > 0) {
+							sounding = std::min (std::max<int> (sounding, 0) + 1, 127);
+						} else if (sounding == 0) {
+							continue; /* its note-on isn't in this take */
+						} else {
+							sounding = std::max (sounding - 1, 0);
+						}
+					}
+
 					if (_midi_buf->write (event_time, ev.event_type(), ev.size(), ev.buffer()) == ev.size()) {
 						cnt++;
 

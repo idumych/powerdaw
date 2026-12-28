@@ -65,7 +65,9 @@ private:
 	SerializedRCUManager<Endpoints> _endpoints;
 	/* by port name, the ports a vanished one was connected to; for the looper's thread */
 	std::map<std::string, std::vector<std::string> > _lost_connections;
-	double                          _cycle_start; // the current cycle's, smoothed; 0: not yet
+	double                          _cycle_start; // the time the current cycle was due at; 0: not yet
+	double                          _least_late;  // how late cycles started, the least of ...
+	int                             _late_cycles; // ... this many
 };
 
 } // namespace ARDOUR

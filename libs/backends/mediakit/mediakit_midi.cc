@@ -159,6 +159,8 @@ MediaKitMidi::MediaKitMidi (MediaKitBackend& b)
 	, _backend (b)
 	, _endpoints (new Endpoints)
 	, _cycle_start (0)
+	, _least_late (0)
+	, _late_cycles (0)
 {
 	rescan ();
 	Run ();
@@ -303,13 +305,23 @@ MediaKitMidi::remove_unpublished ()
 void
 MediaKitMidi::read_inputs (bigtime_t now, float rate, pframes_t n, bool freewheeling)
 {
-	/* cycles start a little late, now and then a lot: follow the average */
+	/* The cycles' own times are a period apart, but they start later than that, now and
+	 * then a lot, and never earlier. So go by the period, and by the least late cycle of
+	 * a second or so, for the sound card's clock isn't quite the system's (0.03 % at most:
+	 * more is a busy system). */
 	const double period = 1e6 * n / rate;
-	const double error  = now - (_cycle_start + period);
-	if (freewheeling || fabs (error) > 2 * period) {
+	_cycle_start += period;
+	const double late = now - _cycle_start;
+	if (freewheeling || late < 0 || late > 1e6) {
 		_cycle_start = now;
+		_least_late  = 0;
+		_late_cycles = 0;
 	} else {
-		_cycle_start += period + error * 0.05;
+		_least_late = _late_cycles == 0 ? late : std::min (_least_late, late);
+		if (++_late_cycles == 64) {
+			_cycle_start += std::min (_least_late, 64 * period * 0.0003);
+			_late_cycles = 0;
+		}
 	}
 
 	std::shared_ptr<Endpoints const> endpoints = _endpoints.reader ();
