@@ -186,20 +186,22 @@ MediaKitMidi::MessageReceived (BMessage* msg)
 	}
 }
 
-/* make the ports match what is published */
+/* Make the ports match what is published. First drop what is gone, and remember what
+ * it was connected to, by name: a device that comes back is a new endpoint with the
+ * same name, and gets the port and the connections of the old one. */
 void
 MediaKitMidi::rescan ()
 {
-	bool                         changed = false;
-	std::vector<BackendPortPtr>  gone;
+	bool changed = remove_unpublished ();
+
+	std::vector<std::string> added;
 	{
 		RCUWriter<Endpoints>       writer (_endpoints);
 		std::shared_ptr<Endpoints> now = writer.get_copy ();
-		std::set<int32>            published;
-		int32                      id = 0;
+		int32                      id  = 0;
 
 		/* a port name that is free, and the same every time for the same device */
-		auto add_port = [this, &changed] (const char* prefix, const char* device, PortFlags flags) {
+		auto add_port = [this, &added] (const char* prefix, const char* device, PortFlags flags) {
 			std::string name = device;
 			std::replace (name.begin (), name.end (), ':', ' '); // separates the client from the port
 			std::string full = std::string (prefix) + name;
@@ -209,13 +211,12 @@ MediaKitMidi::rescan ()
 			BackendPortPtr port = _backend.add_port (full, DataType::MIDI, static_cast<PortFlags> (flags | IsPhysical | IsTerminal));
 			if (port) {
 				port->set_hw_port_name (device);
+				added.push_back (full);
 			}
-			changed = true;
 			return port;
 		};
 
 		while (BMidiEndpoint* e = BMidiRoster::NextEndpoint (&id)) {
-			published.insert (id);
 			if (e->IsProducer ()) {
 				auto known = std::find_if (now->inputs.begin (), now->inputs.end (), [id] (std::shared_ptr<Input> const& i) { return i->id == id; });
 				if (known == now->inputs.end ()) {
@@ -235,7 +236,40 @@ MediaKitMidi::rescan ()
 			}
 			e->Release ();
 		}
+	}
+	_endpoints.flush ();
 
+	for (auto const& name : added) {
+		auto lost = _lost_connections.find (name);
+		if (lost == _lost_connections.end ()) {
+			continue;
+		}
+		BackendPortPtr port = _backend.find_port (name);
+		for (auto const& other : lost->second) {
+			if (_backend.find_port (other)) { // its track may be gone
+				port->is_output () ? _backend.connect (name, other) : _backend.connect (other, name);
+			}
+		}
+		_lost_connections.erase (lost);
+	}
+	if (changed || !added.empty ()) {
+		_backend.update_latencies (); // the next cycle announces the ports
+	}
+}
+
+bool
+MediaKitMidi::remove_unpublished ()
+{
+	std::vector<BackendPortPtr> gone;
+	{
+		RCUWriter<Endpoints>       writer (_endpoints);
+		std::shared_ptr<Endpoints> now = writer.get_copy ();
+		std::set<int32>            published;
+		int32                      id = 0;
+		while (BMidiEndpoint* e = BMidiRoster::NextEndpoint (&id)) {
+			published.insert (id);
+			e->Release ();
+		}
 		for (auto i = now->inputs.begin (); i != now->inputs.end ();) {
 			if (published.count ((*i)->id)) {
 				++i;
@@ -256,12 +290,14 @@ MediaKitMidi::rescan ()
 	_endpoints.flush ();
 
 	for (auto const& port : gone) {
+		std::vector<std::string>& connections = _lost_connections[port->name ()];
+		connections.clear ();
+		for (auto const& other : port->get_connections ()) {
+			connections.push_back (other->name ());
+		}
 		_backend.PortEngineSharedImpl::unregister_port (port);
-		changed = true;
 	}
-	if (changed) {
-		_backend.update_latencies (); // the next cycle announces the ports
-	}
+	return !gone.empty ();
 }
 
 void
