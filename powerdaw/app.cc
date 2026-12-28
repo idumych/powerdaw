@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "midi.h"
 #include "windows.h"
 
 #include <AboutWindow.h>
@@ -479,6 +480,7 @@ App::CloseSession (bool ask)
 		}
 	}
 	/* the windows read the session: close them before it goes, keeping their frames */
+	ClosePianoRolls ();
 	if (_mixer && _mixer->Lock ()) {
 		_settings.RemoveName ("mixer_frame");
 		_settings.AddRect ("mixer_frame", _mixer->Frame ());

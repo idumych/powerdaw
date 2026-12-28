@@ -9,7 +9,9 @@ sources = [
         'app.cc',
         'dialogs.cc',
         'editor_window.cc',
+        'midi.cc',
         'mixer_window.cc',
+        'piano_roll.cc',
 ]
 
 def options(opt):
