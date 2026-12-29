@@ -569,7 +569,7 @@ Session::start_transport (bool after_loop)
 			_count_in_once = false;
 			/* calculate count-in duration (in audio samples)
 			 * - use [fixed] tempo/meter at _transport_sample
-			 * - calc duration of 1 bar + time-to-beat before or at transport_sample
+			 * - calc duration of the bars + time-to-beat before or at transport_sample
 			 */
 			TempoMetric const & tempometric = tmap->metric_at (timepos_t (_transport_sample));
 
@@ -585,8 +585,8 @@ Session::start_transport (bool after_loop)
 			_count_in_samples = tempometric.samples_per_bar (_current_sample_rate);
 
 			double dt = _count_in_samples / num;
-			/* one bar, and the beats from the bar line to the roll position */
-			_count_in_samples *= 1. + bar_fract;
+			/* whole bars, and the beats from the bar line to the roll position */
+			_count_in_samples *= std::max<uint32_t> (1, config.get_count_in_bars ()) + bar_fract;
 
 			int clickbeat = 0;
 			samplepos_t cf = _transport_sample - _count_in_samples;

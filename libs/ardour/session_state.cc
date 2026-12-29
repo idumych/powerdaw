@@ -4516,7 +4516,11 @@ Session::cleanup_sources (CleanupReport& rep)
 		 may have already dropped.
 		 */
 
-	find_all_sources_across_snapshots (sources_used_by_all_snapshots, true);
+	if (find_all_sources_across_snapshots (sources_used_by_all_snapshots, true) < 0) {
+		/* what that snapshot uses isn't known, and would be taken for unused */
+		error << _("Cannot clean up: a snapshot of this session could not be read") << endmsg;
+		goto out;
+	}
 
 	/* Although the region factory has a list of all regions ever created
 	 * for this session, we're only interested in regions actually in
@@ -4665,7 +4669,7 @@ Session::cleanup_sources (CleanupReport& rep)
 
 		if (g_mkdir_with_parents (newpath.c_str(), 0755) < 0) {
 			error << string_compose(_("Session: cannot create dead file folder \"%1\" (%2)"), newpath, strerror (errno)) << endmsg;
-			return -1;
+			goto out;
 		}
 
 		newpath = Glib::build_filename (newpath, Glib::path_get_basename ((*x)));
