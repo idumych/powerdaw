@@ -44,6 +44,7 @@ public:
 	media_output output (int32_t i) const { return _outs[i].out; }
 	media_input  input (int32_t i) const { return _ins[i].in; }
 	uint32_t late_count () const { return _late; }
+	void set_late_count (uint32_t n) { _late = n; } // from the process callback
 	/* from the cycle: export runs batches of cycles, as many as the CPU allows. That
 	 * doesn't belong at a real-time priority, and lost time isn't caught up. */
 	void set_freewheel (bool);
