@@ -27,7 +27,7 @@
 #include <stdint.h>
 #include <assert.h>
 
-#ifdef ARM_NEON_SUPPORT
+#if defined ARM_NEON_SUPPORT && !defined __aarch64__
 /* Needed for ARM NEON detection */
 #include <sys/auxv.h>
 #include <asm/hwcap.h>

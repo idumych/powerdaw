@@ -3,6 +3,8 @@
 #
 #   sh powerdaw/tools/build-hpkg.sh        (from the tree's root)
 #
+# (For arm64, tools/renku/arm64/build.sh runs it on Linux.)
+#
 # Configures Ardour's engine and PowerDAW (optimized) for /boot/system, installs them into
 # a staging tree, adds the Deskbar entry and docs, and packs it. The requires are worked out
 # from the binaries: every library they need that isn't in the package is looked up in
@@ -22,10 +24,11 @@ rm -rf "$STAGE" "$PKG" "$OUT"
 # 1. Build and install into the staging tree
 BACKENDS=dummy,mediakit sh tools/renku/configure.sh --optimize \
 	--prefix=/boot/system --bindir=/boot/system/bin --libdir=/boot/system/lib \
-	--datadir=/boot/system/data --configdir=/boot/system/settings
-python3 ./waf -j8
+	--datadir=/boot/system/data --configdir=/boot/system/settings ${CONFIGURE_ARGS:-}
+python3 ./waf -j"${JOBS:-8}"
 python3 ./waf install --destdir="$STAGE"
 mv "$STAGE/boot/system" "$PKG"
+[ -z "${BUNDLE:-}" ] || cp -R "$BUNDLE/." "$PKG/" # tools/renku/arm64/build.sh: libraries Renku doesn't package
 
 # 2. Strip the libraries (not PowerDAW: its resources sit after the ELF data), set the
 #    app's attributes, add the Deskbar entry and the docs
@@ -70,7 +73,7 @@ copyrights		{
 	"1999-2026 Paul Davis and the Ardour developers"
 }
 licenses		{
-	"GNU GPL v2"
+	"GNU GPL v2"${BUNDLE_LICENSES:-}
 }
 provides		{
 	powerdaw = $VERSION
