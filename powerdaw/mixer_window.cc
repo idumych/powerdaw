@@ -305,8 +305,7 @@ void
 MixerWindow::Rebuild ()
 {
 	for (MixerStrip* s : _strip_views) {
-		s->RemoveSelf ();
-		delete s;
+		_old.Add (s);
 	}
 	_strip_views.clear ();
 	_routes = SortedRoutes (_session, true);
@@ -338,6 +337,7 @@ MixerWindow::MessageReceived (BMessage* msg)
 {
 	switch (msg->what) {
 		case kMsgMixPulse:
+			_old.Delete ();
 			if (SortedRoutes (_session, true) != _routes) {
 				Rebuild ();
 			}

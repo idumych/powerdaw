@@ -13,6 +13,7 @@
 #include "midi.h"
 #include "ruler.h"
 #include "snap.h"
+#include "surfaces.h"
 #include "recording.h"
 #include "takes.h"
 #include "plugins.h"
@@ -1245,6 +1246,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 
 	BMenu* window = new BMenu ("Window");
 	window->AddItem (Item ("Mixer", kMsgShowMixer, 'M', B_SHIFT_KEY, be_app));
+	window->AddItem (new CallItem ("Control surfaces", [session] { RunInApp ([session] { ShowSurfaces (session); }); }));
 	bar->AddItem (window);
 
 	BMenu* help = new BMenu ("Help");

@@ -26,10 +26,19 @@ children = [
 def options(opt):
     pass
 
+# Without the GTK front end: those that have a native_settings.cc for their settings page
+# (some of the others also need gtkmm2ext or canvas)
+native_children = [ 'generic_midi', 'mackie' ]
+
 def configure(conf):
     global children
 
     autowaf.set_recursive()
+
+    if conf.env['NO_GUI']:
+        for i in native_children:
+            conf.recurse(i)
+        return
 
     if conf.is_defined('HAVE_USB'):
         children += [ 'push2' ]
@@ -69,6 +78,11 @@ def configure(conf):
         conf.recurse(i)
 
 def build(bld):
+    if bld.env['NO_GUI']:
+        for i in native_children:
+            bld.recurse(i)
+        return
+
     bld.recurse('generic_midi')
     bld.recurse('faderport')
     bld.recurse('faderport8')

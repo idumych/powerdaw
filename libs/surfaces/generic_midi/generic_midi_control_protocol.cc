@@ -673,6 +673,7 @@ GenericMidiControlProtocol::get_state () const
 	node.set_property (X_("feedback-interval"), _feedback_interval);
 	node.set_property (X_("threshold"), _threshold);
 	node.set_property (X_("motorized"), _motorised);
+	node.set_property (X_("feedback"), do_feedback); // ControlProtocol::set_state () reads it
 
 	if (!_current_binding.empty()) {
 		node.set_property ("binding", _current_binding);
@@ -714,6 +715,7 @@ GenericMidiControlProtocol::set_state (const XMLNode& node, int version)
 		if (portnode) {
 			portnode->remove_property ("name");
 			std::shared_ptr<ARDOUR::Port>(_input_port)->set_state (*portnode, version);
+			_input_port->reconnect ();
 		}
 	}
 
@@ -722,6 +724,7 @@ GenericMidiControlProtocol::set_state (const XMLNode& node, int version)
 		if (portnode) {
 			portnode->remove_property ("name");
 			std::shared_ptr<ARDOUR::Port>(_output_port)->set_state (*portnode, version);
+			_output_port->reconnect ();
 		}
 	}
 

@@ -416,10 +416,9 @@ children = [
         'libs/auscan',
 ]
 
-# what --no-gui leaves out: the GTK front end, the libraries only it uses, and the
-# control surfaces (their settings pages and some drivers need gtkmm2ext/canvas)
+# what --no-gui leaves out: the GTK front end and the libraries only it uses (and most
+# control surfaces, see libs/surfaces/wscript)
 gui_children = [
-        'libs/surfaces',
         'libs/clearlooks-newer',
         'libs/tk/ztk', 'libs/tk/ydk-pixbuf', 'libs/tk/ydk', 'libs/tk/ytk',
         'libs/tk/ztkmm', 'libs/tk/ydkmm', 'libs/tk/ytkmm', 'libs/tk/suil',

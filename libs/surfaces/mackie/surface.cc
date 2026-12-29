@@ -48,8 +48,6 @@
 #include "ardour/types.h"
 #include "ardour/utils.h"
 
-#include <gtkmm2ext/gui_thread.h>
-
 #include "control_group.h"
 #include "surface_port.h"
 #include "surface.h"

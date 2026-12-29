@@ -7,6 +7,7 @@
 #include "import.h"
 #include "markers.h"
 #include "routing.h"
+#include "surfaces.h"
 #include "midi.h"
 #include "plugins.h"
 #include "recording.h"
@@ -281,6 +282,7 @@ App::ReadyToRun ()
 	}
 	PBD::EventLoop::set_event_loop_for_thread (&_loop);
 	SessionEvent::create_per_thread_pool ("gui", 4096);
+	ConnectSurfaceActions ();
 	log_receiver.listen_to (PBD::warning);
 	log_receiver.listen_to (PBD::error);
 	log_receiver.listen_to (PBD::fatal);

@@ -23,6 +23,7 @@ sources = [
         'routing.cc',
         'ruler.cc',
         'snap.cc',
+        'surfaces.cc',
         'takes.cc',
         'session_load.cc',
         'session_save.cc',

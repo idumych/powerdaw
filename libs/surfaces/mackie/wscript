@@ -30,6 +30,19 @@ def configure(conf):
     pass
 
 def build(bld):
+    if bld.env['NO_GUI']:
+        obj = bld(features = 'cxx cxxshlib')
+        obj.source       = [ 'native_settings.cc' if s == 'gui.cc' else s for s in mackie_sources ]
+        obj.source      += [ 'interface.cc' ]
+        obj.defines      = [ 'PACKAGE="ardour_mackie"', 'ARDOURSURFACE_DLL_EXPORTS' ]
+        obj.includes     = [ '.' ]
+        obj.name         = 'libardour_mcp'
+        obj.target       = 'ardour_mcp'
+        obj.uselib       = 'XML GLIBMM GIOMM'
+        obj.use          = 'libardour libardour_cp libpbd'
+        obj.install_path = os.path.join(bld.env['LIBDIR'], 'surfaces')
+        return
+
     obj = bld(features = 'cxx cxxshlib')
     obj.source       = list(mackie_sources)
     obj.source      += [ 'interface.cc' ]

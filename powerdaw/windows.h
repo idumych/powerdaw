@@ -128,6 +128,30 @@ private:
 	uint64           _region_signature;
 };
 
+/* Views that a window has replaced. A menu field's tracking thread needs the window's lock
+ * for a moment after a choice, and deleting the field waits for that thread: doing it while
+ * handling a message would lock up. Delete () them at the window's next tick instead. */
+class OldViews
+{
+public:
+	~OldViews () { Delete (); }
+	void Add (BView* v)
+	{
+		v->RemoveSelf ();
+		_views.push_back (v);
+	}
+	void Delete ()
+	{
+		for (BView* v : _views) {
+			delete v;
+		}
+		_views.clear ();
+	}
+
+private:
+	std::vector<BView*> _views;
+};
+
 /* Window ▸ Mixer: one strip per track, then the master bus. */
 class MixerWindow : public BWindow
 {
@@ -148,5 +172,6 @@ private:
 	BGroupLayout*    _master; // stays in view beside the scrolled strips
 	BScrollBar*      _hscroll;
 	std::vector<MixerStrip*> _strip_views;
+	OldViews         _old;
 	RouteVector      _routes;
 };
