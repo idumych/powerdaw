@@ -73,7 +73,7 @@ def build(bld):
     obj.lib          = ['columnlistview', 'fftw3_threads', 'media'] # the first is static, so after the objects
     # find libardour & co next to the binary, so Tracker and Deskbar can start it
     obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation', '-Wl,-rpath,$ORIGIN' ]
-    obj.install_path = os.path.join(bld.env['LIBDIR'])
+    obj.install_path = None # below, once it has its resources
 
     # the app with a stress test in it, never installed: see stress.cc
     if os.environ.get('POWERDAW_STRESS'):
@@ -92,6 +92,10 @@ def build(bld):
         source = ['PowerDAW', 'PowerDAW.rsrc'],
         target = 'PowerDAW.resources-added',
         after  = ['cxxprogram'])
+
+    # "waf install" adds the resources again, so in a group of its own: not copied meanwhile
+    bld.add_group()
+    bld.install_as(os.path.join(bld.env['LIBDIR'], 'PowerDAW'), bld.path.find_or_declare('PowerDAW'), chmod = 0o755)
 
     # launcher: sets the library and data paths like the other tools' wrappers
     obj              = bld(features = 'subst')
