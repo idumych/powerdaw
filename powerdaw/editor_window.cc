@@ -83,7 +83,8 @@ enum {
 RouteVector
 SortedRoutes (ARDOUR::Session* session, bool with_master)
 {
-	RouteVector                      out;
+	/* with the order as it is now: the app thread can change it while this sorts */
+	std::vector<std::pair<PresentationInfo::order_t, std::shared_ptr<Route> > > sorted;
 	std::shared_ptr<Route>           master;
 	std::shared_ptr<RouteList const> routes = session->get_routes ();
 	for (auto const& r : *routes) {
@@ -94,11 +95,13 @@ SortedRoutes (ARDOUR::Session* session, bool with_master)
 			master = r;
 			continue;
 		}
-		out.push_back (r);
+		sorted.push_back (std::make_pair (r->presentation_info ().order (), r));
 	}
-	std::sort (out.begin (), out.end (), [] (std::shared_ptr<Route> const& a, std::shared_ptr<Route> const& b) {
-		return a->presentation_info ().order () < b->presentation_info ().order ();
-	});
+	std::sort (sorted.begin (), sorted.end ());
+	RouteVector out;
+	for (auto const& r : sorted) {
+		out.push_back (r.second);
+	}
 	if (with_master && master) {
 		out.push_back (master);
 	}

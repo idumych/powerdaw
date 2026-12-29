@@ -188,7 +188,8 @@ Parameters (std::shared_ptr<Route> route)
 		for (auto const& p : insert->what_can_be_automated ()) {
 			ControlPtr c = insert->automation_control (p);
 			if (c && c->alist ()) {
-				out.push_back ({ insert->display_name (), insert->describe_parameter (p), c });
+				/* a plugin's control needs its plugin: who holds it holds both */
+				out.push_back ({ insert->display_name (), insert->describe_parameter (p), ControlPtr (insert, c.get ()) });
 			}
 		}
 	});
