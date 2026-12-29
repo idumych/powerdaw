@@ -6056,7 +6056,7 @@ Session::save_as (SaveAs& saveas)
 
 			static const std::string audiofile_dir_string = string (sound_dir_name) + G_DIR_SEPARATOR;
 			static const std::string midifile_dir_string = string (midi_dir_name) + G_DIR_SEPARATOR;
-			static const std::string analysis_dir_string = analysis_dir() + G_DIR_SEPARATOR;
+			const std::string analysis_dir_string = analysis_dir() + G_DIR_SEPARATOR; // of this session, not the first one saved
 
 			/* copy all the files. Handling is different for media files
 			   than others because of the *silly* subtree we have below the interchange
@@ -6119,13 +6119,7 @@ Session::save_as (SaveAs& saveas)
 
 				} else if (from.find (analysis_dir_string) != string::npos) {
 
-					/*  make sure analysis dir exists in
-					 *  new session folder, but we're not
-					 *  copying analysis files here, see
-					 *  below
-					 */
-
-					(void) g_mkdir_with_parents (analysis_dir().c_str(), 775);
+					/* analysis files are copied below */
 					continue;
 
 				} else {
@@ -6249,6 +6243,7 @@ Session::save_as (SaveAs& saveas)
 				old = analysis_dir ();
 				if (Glib::file_test (old, Glib::FILE_TEST_EXISTS)) {
 					string newdir = Glib::build_filename (to_dir, "analysis");
+					(void) g_mkdir_with_parents (newdir.c_str(), 0755);
 					copy_files (old, newdir);
 				}
 #endif /* PLATFORM_WINDOWS */
