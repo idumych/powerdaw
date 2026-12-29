@@ -1566,7 +1566,7 @@ DiskWriter::configure_io (ChanCount in, ChanCount out)
 		/* Cannot reset write source, while recording.
 		 * see also ::can_support_io_configuration() above.
 		 */
-		assert (0);
+		assert (!changed); // without a change there is nothing to reset: a plugin was moved
 		return !changed;
 	}
 
