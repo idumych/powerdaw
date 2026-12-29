@@ -34,6 +34,8 @@ enum {
 	kMsgShowMixer      = 'Wmix',
 	kMsgShowSettings   = 'Wset',
 	kMsgShowExport     = 'Wexp',
+	kMsgShowImport     = 'Wimp',
+	kMsgImportRefs     = 'Rimp', // "refs": audio files for new tracks at the playhead
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed

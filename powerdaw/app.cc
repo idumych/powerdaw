@@ -3,6 +3,8 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "clipboard.h"
+#include "import.h"
 #include "routing.h"
 #include "midi.h"
 #include "plugins.h"
@@ -499,7 +501,7 @@ App::CloseSession (bool ask)
 	if (!_session) {
 		return true;
 	}
-	if (!CloseExport ()) {
+	if (!CloseExport () || !CloseImport ()) {
 		return false;
 	}
 	StopTransport (_session); // before the question: a take it ends has to be saved too
@@ -535,6 +537,7 @@ App::CloseSession (bool ask)
 	SaveSettings ();
 
 	_session_connections.drop_connections ();
+	ClearClipboard ();
 	delete _session;
 	_session = NULL;
 	_session_folder.clear ();
@@ -686,6 +689,18 @@ App::MessageReceived (BMessage* msg)
 		case kMsgShowExport:
 			if (_session) {
 				ShowExport (_session);
+			}
+			break;
+
+		case kMsgShowImport:
+			if (_session) {
+				ShowImport ();
+			}
+			break;
+
+		case kMsgImportRefs:
+			if (_session) {
+				ImportRefs (_session, msg, NULL, _session->audible_sample ());
 			}
 			break;
 

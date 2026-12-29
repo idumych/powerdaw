@@ -8,9 +8,9 @@ BeAPI interface, playing and recording through the Media Kit and routed in Corte
 ![The mixer](../powerdaw/shots/06-mixer.png)
 
 **Early work in progress.** On Renku OS x86_64 it records and edits audio and MIDI, mixes with buses,
-sends, LV2 and LADSPA plugins and automation, and exports to WAV, FLAC, Ogg and mp3. So far it has
-only run in virtual machines: real hardware, sound card inputs and MIDI devices are untested, and
-there is no release yet. [powerdaw/README.md](../powerdaw/README.md) says what works and what doesn't.
+sends, LV2 and LADSPA plugins and automation, imports audio files, and exports to WAV, FLAC, Ogg and
+mp3. It is tested mostly in virtual machines, and on one real PC with on-board sound; USB interfaces
+and MIDI devices are untested, and there is no release yet. [powerdaw/README.md](../powerdaw/README.md) says what works and what doesn't.
 
 - `powerdaw/`: the native interface
 - `libs/backends/mediakit/`: the Media Kit audio backend

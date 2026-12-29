@@ -4,9 +4,12 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "clipboard.h"
 #include "fades.h"
+#include "import.h"
 #include "routing.h"
 #include "midi.h"
+#include "tempo.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -37,6 +40,7 @@
 #include <glibmm/fileutils.h>
 #include "ardour/location.h"
 #include "ardour/playlist.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/region.h"
 #include "ardour/region_factory.h"
 #include "ardour/route.h"
@@ -75,6 +79,12 @@ enum {
 	kMsgRedo       = 'Ered',
 	kMsgSplit      = 'Espl',
 	kMsgDelete     = 'Edel',
+	kMsgCut        = 'Ecut',
+	kMsgCopy       = 'Ecop',
+	kMsgPaste      = 'Epst',
+	kMsgDuplicate  = 'Edup',
+	kMsgMetronome  = 'Tmet',
+	kMsgTempo      = 'Ttmp',
 	kMsgZoomIn     = 'Vzin',
 	kMsgZoomOut    = 'Vzou',
 	kMsgVWheel     = 'Vwhl',
@@ -306,6 +316,11 @@ public:
 			}
 		}
 		return first;
+	}
+	/* the track last clicked, or NULL */
+	std::shared_ptr<Track> ClickedTrack () const
+	{
+		return _row >= 0 && _row < (int)_routes.size () ? std::dynamic_pointer_cast<Track> (_routes[_row]) : NULL;
 	}
 	void ClearSelection ()
 	{
@@ -749,6 +764,19 @@ public:
 			Window ()->PostMessage (&wheel);
 			return;
 		}
+		if (msg->WasDropped () && msg->HasRef ("refs")) { // files from Tracker: onto a track, or a new one below
+			BPoint                 where = ConvertFromScreen (msg->DropPoint ());
+			int                    row   = where.y < kRulerHeight ? -1 : RowAt (where.y);
+			std::shared_ptr<Track> to    = row < 0 ? NULL : std::dynamic_pointer_cast<Track> (_routes[row]);
+			if (to && to->data_type () != DataType::AUDIO) {
+				to.reset ();
+			}
+			samplepos_t      at      = Sample (where.x);
+			ARDOUR::Session* session = _session;
+			BMessage         refs (*msg);
+			RunInApp ([session, refs, to, at] { ImportRefs (session, &refs, to, at); });
+			return;
+		}
 		BView::MessageReceived (msg);
 	}
 
@@ -943,6 +971,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
+	file->AddItem (Item ("Import audio…", kMsgShowImport, 'I', 0, be_app));
 	file->AddItem (Item ("Export…", kMsgShowExport, 'E', 0, be_app));
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Settings…", kMsgShowSettings, ',', 0, be_app));
@@ -953,6 +982,11 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BMenu* edit = new BMenu ("Edit");
 	edit->AddItem (Item ("Undo", kMsgUndo, 'Z'));
 	edit->AddItem (Item ("Redo", kMsgRedo, 'Z', B_SHIFT_KEY));
+	edit->AddSeparatorItem ();
+	edit->AddItem (Item ("Cut", kMsgCut, 'X'));
+	edit->AddItem (Item ("Copy", kMsgCopy, 'C'));
+	edit->AddItem (Item ("Paste", kMsgPaste, 'V')); // at the playhead
+	edit->AddItem (Item ("Duplicate", kMsgDuplicate, 'D'));
 	edit->AddSeparatorItem ();
 	edit->AddItem (Item ("Split at playhead", kMsgSplit)); // bare S, as in Ardour (Alt+S is Save)
 	edit->AddItem (Item ("Delete", kMsgDelete));        // Delete or Backspace
@@ -981,6 +1015,9 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	transport->AddItem (Item ("Go to start", kMsgStart));
 	transport->AddItem (Item ("Record", kMsgRecord, 'R', B_SHIFT_KEY));
 	transport->AddItem (Item ("Loop", kMsgLoop, 'L', B_SHIFT_KEY));
+	transport->AddSeparatorItem ();
+	transport->AddItem (_metronome_item = Item ("Metronome", kMsgMetronome, 'K'));
+	transport->AddItem (Item ("Tempo…", kMsgTempo));
 	bar->AddItem (transport);
 
 	BMenu* window = new BMenu ("Window");
@@ -996,6 +1033,9 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BButton* stop  = new BButton ("stop", "Stop", new BMessage (kMsgStop));
 	_record        = new BButton ("record", "Record", new BMessage (kMsgRecord));
 	_loop          = new BButton ("loop", "Loop", new BMessage (kMsgLoop));
+	_metronome     = new BButton ("metronome", "Metronome", new BMessage (kMsgMetronome));
+	_tempo         = new BButton ("tempo", "", new BMessage (kMsgTempo));
+	_metronome->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_play->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_record->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_loop->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
@@ -1030,6 +1070,9 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 			.Add (_loop)
 			.AddStrut (12)
 			.Add (_clock)
+			.AddStrut (12)
+			.Add (_metronome)
+			.Add (_tempo)
 			.AddGlue ()
 		.End ()
 		.AddGroup (B_HORIZONTAL, 0)
@@ -1150,6 +1193,18 @@ EditorWindow::Pulse ()
 	bool rec = _session->record_status () != Disabled;
 	if ((_record->Value () == B_CONTROL_ON) != rec) {
 		_record->SetValue (rec);
+	}
+	bool click = Config->get_clicking ();
+	if ((_metronome->Value () == B_CONTROL_ON) != click) {
+		_metronome->SetValue (click);
+	}
+	if (_metronome_item->IsMarked () != click) {
+		_metronome_item->SetMarked (click);
+	}
+	BString tempo (TempoText (pos));
+	tempo << "…"; // it opens a window
+	if (tempo != _tempo->Label ()) {
+		_tempo->SetLabel (tempo);
 	}
 	bool loop = _session->get_play_loop ();
 	if ((_loop->Value () == B_CONTROL_ON) != loop) {
@@ -1342,6 +1397,41 @@ EditorWindow::MessageReceived (BMessage* msg)
 			});
 			break;
 		}
+
+		case kMsgCut:
+		case kMsgCopy:
+		case kMsgDuplicate: {
+			std::shared_ptr<Region> reg   = _timeline->Selected ();
+			std::shared_ptr<Track>  track = _timeline->SelectedTrack ();
+			if (!reg || !track) {
+				break;
+			}
+			if (msg->what == kMsgCopy) {
+				RunInApp ([track, reg] { CopyRegion (track, reg); });
+			} else if (msg->what == kMsgCut) {
+				_timeline->ClearSelection ();
+				RunInApp ([session, track, reg] { CutRegion (session, track, reg); });
+			} else {
+				BMessenger me (this);
+				RunInApp ([session, track, reg, me] { DuplicateRegion (session, track, reg, me, kMsgSelect); });
+			}
+			break;
+		}
+
+		case kMsgPaste: {
+			std::shared_ptr<Track> to = _timeline->ClickedTrack ();
+			BMessenger             me (this);
+			RunInApp ([session, to, me] { PasteRegion (session, to, session->audible_sample (), me, kMsgSelect); });
+			break;
+		}
+
+		case kMsgMetronome:
+			RunInApp ([] { Config->set_clicking (!Config->get_clicking ()); });
+			break;
+
+		case kMsgTempo:
+			ShowTempoWindow (this, _session, _session->audible_sample ());
+			break;
 
 		case kMsgSplit: {
 			/* the selected region, else every region under the playhead */

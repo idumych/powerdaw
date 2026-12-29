@@ -15,6 +15,7 @@ namespace ARDOUR { class Session; class Route; }
 class BButton;
 class BListView;
 class BMenuField;
+class BMenuItem;
 class BMessageRunner;
 class BStringView;
 class BTextControl;
@@ -108,6 +109,9 @@ private:
 	BButton*         _record;
 	BButton*         _loop;
 	BButton*         _play;
+	BButton*         _metronome;
+	BButton*         _tempo;
+	BMenuItem*       _metronome_item;
 	BStringView*     _clock;
 	BGroupLayout*    _headers;
 	TimelineView*    _timeline;

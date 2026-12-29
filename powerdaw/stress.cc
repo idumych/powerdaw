@@ -20,6 +20,7 @@
 #include "midi.h"
 #include "plugins.h"
 #include "routing.h"
+#include "tempo.h"
 #include "undo.h"
 #include "windows.h"
 
@@ -566,6 +567,11 @@ static std::vector<Change> changes = {
 	} },
 	{ "copy region", 8, CopyRegion },
 	{ "edit region", 8, EditRegion },
+	{ "cut or copy", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor (Chance (50) ? 'Ecut' : 'Ecop', r); } },
+	{ "paste", 6, [] { TellEditor ('Epst'); } },
+	{ "duplicate", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edup', r); } },
+	{ "tempo", 3, [] { SetTempo (TheSession (), 0, 60 + Random (120), 2 + Random (6), Chance (30) ? 8 : 4); } },
+	{ "metronome", 2, [] { TellEditor ('Tmet'); } },
 	{ "fade", 6, EditFade },
 	{ "split region", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Espl', r); } },
 	{ "delete region", 3, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edel', r); } },
