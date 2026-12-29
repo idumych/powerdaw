@@ -1,0 +1,14 @@
+{
+  "name": "PowerDAW",
+  "style": "beos",
+  "title": ["Record it, mix it,", "the BeOS way."],
+  "subtitle": ["Ardour's engine with a native interface,", "playing through the Media Kit."],
+  "chips": [["Renku OS", "x86_64 · arm64"], ["Audio", "+ MIDI"], ["Plugins", "LV2 · VST3"]],
+  "footer": "C++ on the BeAPI  ·  Ardour 9.12 engine  ·  GPL-2.0+",
+  "cards": [
+    {"path": "../shots/recording-03-monitor-and-meters.png", "caption": "Mixer", "crop": [252, 80, 947, 709], "x": 925, "y": 20, "width": 325, "angle": -3},
+    {"path": "../shots/regions-01-selection.png", "caption": "Timeline", "crop": [4, 24, 1046, 505], "x": 572, "y": 62, "width": 430, "angle": 2},
+    {"path": "../shots/midi-01-piano-roll.png", "caption": "Piano roll", "crop": [118, 118, 1015, 600], "x": 590, "y": 335, "width": 370, "angle": -2},
+    {"path": "../shots/plugins-05-own-controls.png", "caption": "Native VST3 plugin", "crop": [256, 68, 857, 562], "x": 940, "y": 345, "width": 290, "angle": 3}
+  ]
+}

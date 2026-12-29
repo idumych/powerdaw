@@ -1,5 +1,7 @@
 # PowerDAW
 
+![PowerDAW: record it, mix it, the BeOS way](../powerdaw/hero.png)
+
 A native digital audio workstation for Renku OS: [Ardour](https://ardour.org)'s engine with a
 BeAPI interface, playing and recording through the Media Kit and routed in Cortex.
 
