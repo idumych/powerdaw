@@ -12,6 +12,7 @@
 #include "tempo.h"
 #include "windows.h"
 
+#include <Beep.h>
 #include <Button.h>
 #include <ControlLook.h>
 #include <Cursor.h>
@@ -74,6 +75,8 @@ enum {
 	kMsgTrackSolo  = 'Ksol',
 	kMsgTrackGain  = 'Kgai',
 	kMsgTrackLane  = 'Klan',
+	kMsgAddLane    = 'Klad', // "index"
+	kMsgRemoveLane = 'Klrm', // "index", "lane"
 	kMsgScroll     = 'Hscr',
 	kMsgUndo       = 'Eund',
 	kMsgRedo       = 'Ered',
@@ -162,6 +165,7 @@ public:
 		_solo = Toggle ("solo", "Solo", kMsgTrackSolo, index);
 		_lane = Toggle ("lane", "Automation", kMsgTrackLane, index);
 		_rec->SetEnabled (_track != NULL);
+		_solo->SetEnabled (!route->is_master ());
 		Set (_lane, lane);
 
 		BMessage* gain = new BMessage (kMsgTrackGain);
@@ -272,7 +276,7 @@ private:
 	bigtime_t              _last_user;
 };
 
-typedef std::vector<std::shared_ptr<AutomationLane> > LaneVector;
+typedef AutomationLane::Vector LaneVector;
 
 /* ---- timeline ----------------------------------------------------------------- */
 
@@ -289,8 +293,8 @@ public:
 		SetExplicitMinSize (BSize (300, kRulerHeight + kRowHeight));
 	}
 
-	/* lanes: for each route, its automation lane or NULL */
-	void SetRoutes (RouteVector const& routes, LaneVector const& lanes)
+	/* lanes: for each route, its automation lanes */
+	void SetRoutes (RouteVector const& routes, std::vector<LaneVector> const& lanes)
 	{
 		_routes = routes;
 		_lanes  = lanes;
@@ -326,16 +330,16 @@ public:
 	{
 		_selected.reset ();
 		_selected_track.reset ();
-		for (auto const& l : _lanes) {
-			if (l) {
+		for (LaneVector const& lanes : _lanes) {
+			for (auto const& l : lanes) {
 				l->ClearSelection ();
 			}
 		}
 		Invalidate ();
 	}
 
-	/* a row is the track with its automation lane, if that is shown */
-	float RowHeight (size_t i) const { return kRowHeight + (_lanes[i] ? kLaneHeight : 0); }
+	/* a row is the track with its automation lanes, if any are shown */
+	float RowHeight (size_t i) const { return kRowHeight + _lanes[i].size () * kLaneHeight; }
 	/* in view coordinates; the end of the last one for i = number of rows */
 	float RowTop (size_t i) const
 	{
@@ -359,15 +363,17 @@ public:
 	std::shared_ptr<AutomationLane> LaneAt (float y, BRect& frame) const
 	{
 		int i = y < kRulerHeight ? -1 : RowAt (y);
-		if (i < 0 || !_lanes[i] || y < RowTop (i) + kRowHeight) {
+		int n = i < 0 ? -1 : floorf ((y - RowTop (i) - kRowHeight) / kLaneHeight);
+		if (n < 0 || n >= (int)_lanes[i].size ()) {
 			return NULL;
 		}
-		frame = LaneFrame (i);
-		return _lanes[i];
+		frame = LaneFrame (i, n);
+		return _lanes[i][n];
 	}
-	BRect LaneFrame (size_t i) const
+	/* the nth lane of row i */
+	BRect LaneFrame (size_t i, size_t n) const
 	{
-		float y = RowTop (i) + kRowHeight;
+		float y = RowTop (i) + kRowHeight + n * kLaneHeight;
 		return BRect (Bounds ().left, y, Bounds ().right, y + kLaneHeight - 1);
 	}
 	TimeScale Scale () const { return { _pps / (double)_session->nominal_sample_rate (), _scroll }; }
@@ -375,9 +381,11 @@ public:
 	/* deletes the selected automation point; false if there is none */
 	bool DeletePoint ()
 	{
-		for (auto const& l : _lanes) {
-			if (l && l->DeletePoint ()) {
-				return true;
+		for (LaneVector const& lanes : _lanes) {
+			for (auto const& l : lanes) {
+				if (l->DeletePoint ()) {
+					return true;
+				}
 			}
 		}
 		return false;
@@ -471,8 +479,11 @@ public:
 	uint64 RegionSignature () const
 	{
 		uint64 sig = _routes.size ();
-		for (auto const& l : _lanes) {
-			sig = sig * 31 + (l ? l->Signature () : 0);
+		for (LaneVector const& lanes : _lanes) {
+			sig = sig * 31 + lanes.size ();
+			for (auto const& l : lanes) {
+				sig = sig * 31 + l->Signature ();
+			}
 		}
 		for (auto const& r : _routes) {
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
@@ -516,8 +527,8 @@ public:
 			FillRect (row & update);
 			SetHighColor (line);
 			StrokeLine (row.LeftBottom (), row.RightBottom ());
-			if (_lanes[i]) {
-				_lanes[i]->Draw (this, LaneFrame (i), update, Scale ());
+			for (size_t n = 0; n < _lanes[i].size (); ++n) {
+				_lanes[i][n]->Draw (this, LaneFrame (i, n), update, Scale ());
 			}
 
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
@@ -697,7 +708,8 @@ public:
 		if (lane) {
 			ClearSelection ();
 			if (lane->MouseDown (where, frame, Scale (), clicks)) {
-				_lane = lane;
+				_lane       = lane;
+				_lane_frame = frame;
 				SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 				return;
 			}
@@ -783,7 +795,7 @@ public:
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
 	{
 		if (_lane) {
-			_lane->MouseMoved (where, LaneFrame (std::find (_lanes.begin (), _lanes.end (), _lane) - _lanes.begin ()), Scale ());
+			_lane->MouseMoved (where, _lane_frame, Scale ());
 			Invalidate ();
 			return;
 		}
@@ -927,7 +939,8 @@ private:
 
 	ARDOUR::Session*        _session;
 	RouteVector             _routes;
-	LaneVector              _lanes;
+	std::vector<LaneVector> _lanes;
+	BRect                   _lane_frame; // of _lane
 	std::shared_ptr<AutomationLane> _lane; // a point in it is being dragged
 	float                   _scroll;
 	samplepos_t             _playhead; // as drawn
@@ -1099,10 +1112,8 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 		ResizeTo (saved.Width (), saved.Height ());
 	}
 
-	for (auto const& r : SortedRoutes (_session, false)) {
-		if (AutomationLane::IsAutomated (r)) {
-			_lanes[r] = std::make_shared<AutomationLane> (r);
-		}
+	for (auto const& r : SortedRoutes (_session, true)) {
+		_lanes[r] = AutomationLane::Automated (r);
 	}
 	RebuildTracks ();
 	UpdateTitle ();
@@ -1137,21 +1148,25 @@ EditorWindow::RebuildTracks ()
 		delete h;
 	}
 	_lane_views.clear ();
-	_routes = SortedRoutes (_session, false);
-	std::map<std::shared_ptr<Route>, std::shared_ptr<AutomationLane> > shown;
-	LaneVector lanes;
+	_routes = SortedRoutes (_session, true);
+	std::map<std::shared_ptr<Route>, LaneVector> shown;
+	std::vector<LaneVector> lanes;
 	int32 index = 0;
 	int32 place = 0;
 	for (auto const& r : _routes) {
-		std::shared_ptr<AutomationLane> lane = _lanes[r];
-		TrackHeader* h = new TrackHeader (r, index, lane != NULL, this);
+		LaneVector const& mine = shown[r] = _lanes[r];
+		TrackHeader* h = new TrackHeader (r, index, !mine.empty (), this);
 		/* after the ruler strut, before the glue */
 		_headers->AddView (place++, h);
 		_header_views.push_back (h);
-		lanes.push_back (lane);
-		if (lane) {
-			shown[r] = lane;
-			_lane_views.push_back (new LaneHeader (lane, kHeaderWidth));
+		lanes.push_back (mine);
+		for (size_t n = 0; n < mine.size (); ++n) {
+			BMessage* add = new BMessage (kMsgAddLane);
+			add->AddInt32 ("index", index);
+			BMessage* remove = new BMessage (kMsgRemoveLane);
+			remove->AddInt32 ("index", index);
+			remove->AddInt32 ("lane", n);
+			_lane_views.push_back (new LaneHeader (mine[n], kHeaderWidth, add, remove));
 			_headers->AddView (place++, _lane_views.back ());
 		}
 		++index;
@@ -1165,7 +1180,7 @@ EditorWindow::Pulse ()
 {
 	Temporal::TempoMap::fetch ();
 
-	if (SortedRoutes (_session, false) != _routes) {
+	if (SortedRoutes (_session, true) != _routes) {
 		RebuildTracks ();
 	}
 	for (TrackHeader* h : _header_views) {
@@ -1528,11 +1543,37 @@ EditorWindow::MessageReceived (BMessage* msg)
 		case kMsgTrackLane: {
 			size_t index = msg->GetInt32 ("index", -1);
 			if (index < _routes.size ()) {
-				std::shared_ptr<Route>           r    = _routes[index];
-				std::shared_ptr<AutomationLane>& lane = _lanes[r];
-				lane = lane ? NULL : std::make_shared<AutomationLane> (r);
+				std::shared_ptr<Route> r     = _routes[index];
+				LaneVector&            lanes = _lanes[r];
+				if (!lanes.empty ()) {
+					lanes.clear ();
+				} else if ((lanes = AutomationLane::Automated (r)).empty ()) {
+					lanes.push_back (std::make_shared<AutomationLane> (r));
+				}
 				RebuildTracks ();
 			}
+			break;
+		}
+
+		case kMsgAddLane:
+		case kMsgRemoveLane: {
+			size_t index = msg->GetInt32 ("index", -1);
+			if (index >= _routes.size ()) {
+				break;
+			}
+			LaneVector& lanes = _lanes[_routes[index]];
+			size_t      n     = msg->GetInt32 ("lane", -1);
+			if (msg->what == kMsgAddLane) {
+				std::shared_ptr<AutomationLane> lane = AutomationLane::Another (_routes[index], lanes);
+				if (!lane) {
+					beep (); // all of them are shown
+					break;
+				}
+				lanes.push_back (lane);
+			} else if (n < lanes.size ()) {
+				lanes.erase (lanes.begin () + n);
+			}
+			RebuildTracks ();
 			break;
 		}
 

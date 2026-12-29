@@ -7,12 +7,14 @@
 #include "routing.h"
 #include "undo.h"
 
+#include <Button.h>
 #include <LayoutBuilder.h>
 #include <MenuField.h>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
 #include <Region.h>
 #include <StringView.h>
+#include <Window.h>
 
 #include <cmath>
 #include <functional>
@@ -262,27 +264,57 @@ SetState (std::shared_ptr<Route> route, ControlPtr c, AutoState state)
 
 /* ---- the lane --------------------------------------------------------------- */
 
+static std::string
+FullName (Parameter const& p)
+{
+	return p.plugin.empty () ? p.name : p.plugin + ": " + p.name;
+}
+
 AutomationLane::AutomationLane (std::shared_ptr<Route> route)
 	: _route (route)
 {
-	for (Parameter const& p : Parameters (route)) {
-		if (::IsAutomated (p.control.lock ())) {
-			Show (p.control, p.plugin.empty () ? p.name : p.plugin + ": " + p.name);
-			return;
-		}
-	}
 	Show (route->gain_control (), "Gain");
 }
 
-bool
-AutomationLane::IsAutomated (std::shared_ptr<Route> route)
+AutomationLane::Vector
+AutomationLane::Automated (std::shared_ptr<Route> route)
 {
+	Vector out;
 	for (Parameter const& p : Parameters (route)) {
-		if (::IsAutomated (p.control.lock ())) {
-			return true;
+		if (IsAutomated (p.control.lock ())) {
+			out.push_back (std::make_shared<AutomationLane> (route));
+			out.back ()->Show (p.control, FullName (p));
 		}
 	}
-	return false;
+	return out;
+}
+
+std::shared_ptr<AutomationLane>
+AutomationLane::Another (std::shared_ptr<Route> route, Vector const& shown)
+{
+	const std::vector<Parameter> all = Parameters (route);
+	std::vector<bool>            seen (all.size ());
+	size_t                       next = 0; // behind the last lane's
+	for (auto const& lane : shown) {
+		ControlPtr c = lane->control ();
+		for (size_t i = 0; i < all.size (); ++i) {
+			if (all[i].control.lock () == c) {
+				seen[i] = true;
+				next    = i + 1;
+			}
+		}
+	}
+	for (bool automated : { true, false }) {
+		for (size_t n = 0; n < all.size (); ++n) {
+			const size_t i = automated ? n : (next + n) % all.size ();
+			if (!seen[i] && (!automated || IsAutomated (all[i].control.lock ()))) {
+				std::shared_ptr<AutomationLane> lane = std::make_shared<AutomationLane> (route);
+				lane->Show (all[i].control, FullName (all[i]));
+				return lane;
+			}
+		}
+	}
+	return NULL;
 }
 
 void
@@ -555,7 +587,7 @@ AutomationLane::DeletePoint ()
 
 /* ---- header ----------------------------------------------------------------- */
 
-LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width)
+LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width, BMessage* add, BMessage* remove)
 	: BView ("lane_header", B_WILL_DRAW)
 	, _lane (lane)
 {
@@ -585,7 +617,6 @@ LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width)
 		}
 	});
 	_parameter = new BMenuField ("parameter", NULL, parameters);
-	_parameter->SetExplicitSize (BSize (width - 13, B_SIZE_UNSET)); // whatever the name's length
 
 	BPopUpMenu* modes = new BPopUpMenu ("mode");
 	for (auto const& mode : kModes) {
@@ -601,9 +632,23 @@ LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width)
 	_value->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 	_value->SetAlignment (B_ALIGN_RIGHT);
 
+	_add    = new BButton ("add", "+", add);
+	_remove = new BButton ("remove", "−", remove);
+	_add->SetToolTip ("Shows one more lane, for another parameter");
+	_remove->SetToolTip ("Hides this lane. Its automation stays");
+	const float side = _parameter->PreferredSize ().height;
+	for (BButton* b : { _add, _remove }) {
+		b->SetExplicitSize (BSize (side, side));
+	}
+	_parameter->SetExplicitSize (BSize (width - 13 - 2 * (side + 3), B_SIZE_UNSET)); // whatever the name's length
+
 	BLayoutBuilder::Group<> (this, B_VERTICAL, 2)
 		.SetInsets (6, 3, 6, 3)
-		.Add (_parameter)
+		.AddGroup (B_HORIZONTAL, 2)
+			.Add (_parameter)
+			.Add (_add)
+			.Add (_remove)
+		.End ()
 		.AddGroup (B_HORIZONTAL, 6)
 			.Add (_mode)
 			.Add (_value)
@@ -616,6 +661,8 @@ LaneHeader::AttachedToWindow ()
 {
 	BView::AttachedToWindow ();
 	_mode->Menu ()->SetTargetForItems (this);
+	_add->SetTarget (Window ());
+	_remove->SetTarget (Window ());
 }
 
 void
@@ -670,7 +717,7 @@ LaneHeader::MessageReceived (BMessage* msg)
 			}
 			size_t i = msg->GetInt32 ("index", 0);
 			if (i < all.size ()) {
-				_lane->Show (all[i].control, all[i].plugin.empty () ? all[i].name : all[i].plugin + ": " + all[i].name);
+				_lane->Show (all[i].control, FullName (all[i]));
 				Sync ();
 			}
 			break;

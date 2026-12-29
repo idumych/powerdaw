@@ -16,6 +16,7 @@
 
 namespace ARDOUR { class AutomationControl; class Route; }
 
+class BButton;
 class BMenuField;
 class BStringView;
 
@@ -60,10 +61,16 @@ const float kLaneHeight = 60;
 class AutomationLane
 {
 public:
+	typedef std::vector<std::shared_ptr<AutomationLane> > Vector;
+
+	/* shows the gain */
 	AutomationLane (std::shared_ptr<ARDOUR::Route>);
 
-	/* true if a parameter of the route is automated: its lane is worth showing */
-	static bool IsAutomated (std::shared_ptr<ARDOUR::Route>);
+	/* one for each parameter of the route that is automated */
+	static Vector Automated (std::shared_ptr<ARDOUR::Route>);
+	/* one more for these: an automated parameter they don't show, else the next one in the
+	 * menu; NULL if they show all */
+	static std::shared_ptr<AutomationLane> Another (std::shared_ptr<ARDOUR::Route>, Vector const& shown);
 
 	void   Draw (BView*, BRect lane, BRect update, TimeScale const&);
 	/* true if the click was the lane's: moves and the release go to it too */
@@ -108,7 +115,8 @@ private:
 class LaneHeader : public BView
 {
 public:
-	LaneHeader (std::shared_ptr<AutomationLane>, float width);
+	/* its + and - buttons send add and remove to the window */
+	LaneHeader (std::shared_ptr<AutomationLane>, float width, BMessage* add, BMessage* remove);
 	void AttachedToWindow () override;
 	void Draw (BRect) override;
 	void MessageReceived (BMessage*) override;
@@ -118,5 +126,7 @@ private:
 	std::shared_ptr<AutomationLane> _lane;
 	BMenuField*                     _parameter;
 	BMenuField*                     _mode;
+	BButton*                        _add;
+	BButton*                        _remove;
 	BStringView*                    _value;
 };
