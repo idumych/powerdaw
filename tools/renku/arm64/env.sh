@@ -26,7 +26,9 @@ fi
 # The compiler with the sysroot's headers and libraries, in the native compiler's order: kit
 # and C library headers after the C++ ones; bsd before posix, whose features.h is empty. The
 # only runtime path is ours, not the build folders libtool and others add: the bundled
-# libraries are next to PowerDAW in lib/ardour9, one or two folders above the plugins.
+# libraries are next to PowerDAW in lib/ardour9, one or two folders above the plugins. The
+# toolchain has only a static libgcc: with a copy of its unwinder in each library, exceptions
+# don't get from one to another, so libgcc_s comes first.
 headers="" h=$SYSROOT/develop/headers
 if [ -d "$h" ]; then
 	for d in $(find "$h/os" -mindepth 1 -type d | sort) "$h/os" "$h/be_apps/Tracker" \
@@ -41,7 +43,8 @@ for tool in gcc g++; do
 		done
 		exec "$TOOLS/generated/cross-tools-arm64/bin/$TARGET-$tool" --sysroot="$SYSROOT" "\$@" $headers \\
 			-ffile-prefix-map="$W/"= -B"$SYSROOT/develop/lib" -L"$SYSROOT/develop/lib" -L"$SYSROOT/lib" \\
-			-Wl,-rpath-link="$DEPS/lib:$SYSROOT/lib" '-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:\$ORIGIN/../..'
+			-Wl,-rpath-link="$DEPS/lib:$SYSROOT/lib" '-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:\$ORIGIN/../..' \\
+			-Wl,--push-state,--as-needed -lgcc_s -Wl,--pop-state
 	END
 	chmod +x "$W/bin/$TARGET-$tool"
 done
