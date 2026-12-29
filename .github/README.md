@@ -25,3 +25,5 @@ To build a package on Renku OS x86_64: `sh powerdaw/tools/build-hpkg.sh`
 
 PowerDAW is a fork of Ardour under the same licence, GPL-2.0-or-later (see [COPYING](../COPYING)).
 It is not affiliated with or endorsed by the Ardour project; please don't report its problems there.
+Report them [here](https://github.com/idumych/powerdaw/issues), with the text file `powerdaw-diagnose` makes if it's
+about sound; read it first, as it lists your hardware and system log.
