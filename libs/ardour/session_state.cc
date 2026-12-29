@@ -5771,6 +5771,10 @@ Session::bring_all_sources_into_session (std::function<void(uint32_t,uint32_t,st
 
 			callback (n, total, old_path);
 
+			if (!Glib::file_test (old_path, Glib::FILE_TEST_EXISTS)) {
+				continue; /* missing already: the others can come along */
+			}
+
 			new_path.clear ();
 
 			switch (i->second.front()->type()) {
@@ -5904,6 +5908,36 @@ Session::save_as (SaveAs& saveas)
 	old_config_search_path[DataType::AUDIO]  = config.get_audio_search_path ();
 	old_config_search_path[DataType::MIDI]  = config.get_midi_search_path ();
 
+	/* A failed or cancelled save-as leaves this session as it was: without this,
+	 * the next save would go to the folder that was just removed. */
+	const bool old_dirty = dirty ();
+	const vector<space_and_path> old_session_dirs = session_dirs;
+	vector<pair<std::shared_ptr<FileSource>, string> > old_source_paths;
+
+	auto set_source_path = [] (std::shared_ptr<FileSource> fs, string const& path) {
+		fs->set_path (path);
+		std::shared_ptr<AudioFileSource> afs = std::dynamic_pointer_cast<AudioFileSource> (fs);
+		if (afs) {
+			afs->setup_peakfile (); // the waveform is another file
+		}
+	};
+
+	auto back_to_old = [&] {
+		session_dirs = old_session_dirs;
+		for (auto const& i : old_source_paths) {
+			set_source_path (i.first, i.second);
+		}
+		_path = old_path;
+		_name = old_name;
+		set_snapshot_name (old_snapshot);
+		(*_session_dir) = old_sd;
+		config.set_audio_search_path (old_config_search_path[DataType::AUDIO]);
+		config.set_midi_search_path (old_config_search_path[DataType::MIDI]);
+		if (!old_dirty) {
+			unset_dirty ();
+		}
+	};
+
 	/* switch session directory */
 
 	(*_session_dir) = to_dir;
@@ -5912,6 +5946,7 @@ Session::save_as (SaveAs& saveas)
 
 	if (!_session_dir->create()) {
 		saveas.failure_message = string_compose (_("Cannot create new session folder %1"), to_dir);
+		back_to_old ();
 		return -1;
 	}
 
@@ -6140,6 +6175,12 @@ Session::save_as (SaveAs& saveas)
 			}
 		}
 
+		/* everything is copied. This session becomes the new one from here on: the last
+		 * chance to stop, and for a front end to keep its other threads out meanwhile */
+		if (!saveas.Progress (1.0, all, all).value_or (true)) {
+			throw Glib::FileError (Glib::FileError::FAILED, "copy cancelled");
+		}
+
 		_path = to_dir;
 		set_snapshot_name (saveas.new_name);
 		_name = saveas.new_name;
@@ -6159,6 +6200,36 @@ Session::save_as (SaveAs& saveas)
 				   all MIDI files if saveas.include_media is
 				   true
 				*/
+			}
+		}
+
+		if (saveas.switch_to) {
+
+			/* prune session dirs */
+
+			space_and_path sp;
+			sp.path = _path;
+			session_dirs.clear ();
+			session_dirs.push_back (sp);
+
+			/* the copying above was based on actually discovering files, not just iterating over the sources list.
+			   But if we're going to switch to the new (copied) session, we need to change the paths in the sources also.
+			   This comes before anything saves the session, which writes edited MIDI to the sources' files: the old
+			   session's must stay as they are.
+			*/
+
+			for (SourceMap::const_iterator i = sources.begin(); i != sources.end(); ++i) {
+				std::shared_ptr<FileSource> fs = std::dynamic_pointer_cast<FileSource> (i->second);
+
+				if (!fs) {
+					continue;
+				}
+
+				old_source_paths.push_back (make_pair (fs, fs->path ()));
+
+				if (fs->within_session()) {
+					set_source_path (fs, make_new_media_path (fs->path(), to_dir, new_folder));
+				}
 			}
 		}
 
@@ -6209,13 +6280,7 @@ Session::save_as (SaveAs& saveas)
 
 		} else {
 
-			/* prune session dirs, and update disk space statistics
-			 */
-
-			space_and_path sp;
-			sp.path = _path;
-			session_dirs.clear ();
-			session_dirs.push_back (sp);
+			/* update disk space statistics */
 			refresh_disk_space ();
 
 			_writable = exists_and_writable (_path);
@@ -6236,23 +6301,6 @@ Session::save_as (SaveAs& saveas)
 			}
 
 			save_state_full ("", saveas.include_media ? SaveSnapshot : SaveAsSession);
-
-			/* the copying above was based on actually discovering files, not just iterating over the sources list.
-			   But if we're going to switch to the new (copied) session, we need to change the paths in the sources also.
-			*/
-
-			for (SourceMap::const_iterator i = sources.begin(); i != sources.end(); ++i) {
-				std::shared_ptr<FileSource> fs = std::dynamic_pointer_cast<FileSource> (i->second);
-
-				if (!fs) {
-					continue;
-				}
-
-				if (fs->within_session()) {
-					string newpath = make_new_media_path (fs->path(), to_dir, new_folder);
-					fs->set_path (newpath);
-				}
-			}
 		}
 
 	} catch (Glib::FileError& e) {
@@ -6262,6 +6310,7 @@ Session::save_as (SaveAs& saveas)
 		/* recursively remove all the directories */
 
 		remove_directory (to_dir);
+		back_to_old ();
 
 		/* return error */
 
@@ -6274,6 +6323,7 @@ Session::save_as (SaveAs& saveas)
 		/* recursively remove all the directories */
 
 		remove_directory (to_dir);
+		back_to_old ();
 
 		/* return error */
 

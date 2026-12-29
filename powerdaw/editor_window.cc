@@ -9,6 +9,7 @@
 #include "import.h"
 #include "routing.h"
 #include "midi.h"
+#include "session_save.h"
 #include "tempo.h"
 #include "windows.h"
 
@@ -961,7 +962,6 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	: BWindow (BRect (60, 60, 1100, 640), "PowerDAW", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 	, _session (session)
 	, _runner (NULL)
-	, _was_dirty (false)
 	, _region_signature (0)
 {
 	BMenuBar* bar  = new BMenuBar ("menu");
@@ -971,6 +971,8 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
+	AddSaveItems (file, _session);
+	file->AddSeparatorItem ();
 	file->AddItem (Item ("Import audio…", kMsgShowImport, 'I', 0, be_app));
 	file->AddItem (Item ("Export…", kMsgShowExport, 'E', 0, be_app));
 	file->AddSeparatorItem ();
@@ -1119,9 +1121,14 @@ void
 EditorWindow::UpdateTitle ()
 {
 	BString title;
-	title.SetToFormat ("%s%s - PowerDAW", _session->dirty () ? "*" : "", _session->name ().c_str ());
-	SetTitle (title);
-	_was_dirty = _session->dirty ();
+	title << (_session->dirty () ? "*" : "") << _session->name ().c_str ();
+	if (_session->snap_name () != _session->name ()) {
+		title << ": " << _session->snap_name ().c_str ();
+	}
+	title << " - PowerDAW";
+	if (title != Title ()) {
+		SetTitle (title);
+	}
 }
 
 void
@@ -1239,9 +1246,7 @@ EditorWindow::Pulse ()
 	}
 	_timeline->MovePlayhead ();
 
-	if (_session->dirty () != _was_dirty) {
-		UpdateTitle ();
-	}
+	UpdateTitle ();
 }
 
 bool

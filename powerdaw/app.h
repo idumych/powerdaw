@@ -30,6 +30,8 @@ enum {
 	kMsgOpenPath       = 'Opth', // "path": session folder
 	kMsgCreateSession  = 'Ccrt', // "name", "folder", "rate"
 	kMsgSave           = 'Nsav',
+	kMsgShowSaveAs     = 'Wsas',
+	kMsgSaveAs         = 'Nsas', // "directory", "name": of the new session
 	kMsgCloseSession   = 'Ncls',
 	kMsgShowMixer      = 'Wmix',
 	kMsgShowSettings   = 'Wset',
@@ -82,6 +84,9 @@ public:
 
 	BMessage& Settings () { return _settings; }
 	const std::vector<std::string>& Recent () const { return _recent; }
+
+	/* Save as… gave the open session a new folder */
+	void SessionMoved (const std::string& folder);
 
 	static App* Get () { return static_cast<App*> (be_app); }
 

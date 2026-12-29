@@ -17,6 +17,8 @@ sources = [
         'export_window.cc',
         'mixer_window.cc',
         'routing.cc',
+        'session_load.cc',
+        'session_save.cc',
         'tempo.cc',
         'undo.cc',
         'piano_roll.cc',
