@@ -125,7 +125,13 @@ Send::Send (Session& s, std::shared_ptr<Pannable> p, std::shared_ptr<MuteMaster>
 
 Send::~Send ()
 {
-	_session.unmark_send_id (_bitslot);
+	/* sends to a bus have numbers of their own: freeing that of another send made the next
+	 * one fail, as its ports existed already */
+	if (_role == Delivery::Aux || _role == Delivery::Foldback) {
+		_session.unmark_aux_send_id (_bitslot);
+	} else if (_role == Delivery::Send) {
+		_session.unmark_send_id (_bitslot);
+	}
 }
 
 void
