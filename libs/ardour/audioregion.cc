@@ -694,7 +694,11 @@ AudioRegion::read_at (Sample*     buf,
 	const samplecnt_t lsamples = _length.val().samples();
 	const samplecnt_t tsamples = tail ().samples ();
 
-	assert (pos >= psamples);
+	if (pos < psamples) {
+		/* its start was trimmed after the playlist chose what to read: the
+		 * change that this sends makes the track read it all again */
+		return cnt;
+	}
 	sampleoffset_t internal_offset = pos - psamples;
 	sampleoffset_t suffix = 0;
 
