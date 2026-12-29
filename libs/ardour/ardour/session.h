@@ -2389,7 +2389,14 @@ private:
 	/** The directed graph of routes that is currently being used for audio processing
 	 * and solo/mute computations.
 	 */
-	GraphEdges _current_route_graph;
+	/* It's replaced as a whole, while the audio thread can be looking something up. */
+#if __cplusplus >= 202002L
+	using GraphEdgesPtr = std::shared_ptr<GraphEdges>;
+	std::atomic<GraphEdgesPtr> _current_route_graph { GraphEdgesPtr (new GraphEdges) };
+#else
+	using GraphEdgesPtr = boost::shared_ptr<GraphEdges>;
+	boost::atomic_shared_ptr<GraphEdges> _current_route_graph { GraphEdgesPtr (new GraphEdges) };
+#endif
 
 	friend class IOPlug;
 	std::shared_ptr<Graph>      _process_graph;

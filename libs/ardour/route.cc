@@ -837,7 +837,7 @@ void
 Route::push_solo_upstream (int delta)
 {
 	DEBUG_TRACE (DEBUG::Solo, string_compose("\t ... INVERT push from %1\n", _name));
-	for (auto const& i : _session._current_route_graph.to (std::dynamic_pointer_cast<Route> (shared_from_this ()))) {
+	for (auto const& i : _session._current_route_graph.load ()->to (std::dynamic_pointer_cast<Route> (shared_from_this ()))) {
 		std::shared_ptr<Route> r = std::dynamic_pointer_cast<Route> (i);
 		if (r) {
 			r->solo_control()->mod_solo_by_others_downstream (-delta);
@@ -4043,20 +4043,20 @@ Route::direct_feeds_according_to_reality (std::shared_ptr<GraphNode> node, bool*
 bool
 Route::direct_feeds_according_to_graph (std::shared_ptr<Route> other, bool* via_send_only)
 {
-	return _session._current_route_graph.has (std::dynamic_pointer_cast<Route> (shared_from_this ()), other, via_send_only);
+	return _session._current_route_graph.load ()->has (std::dynamic_pointer_cast<Route> (shared_from_this ()), other, via_send_only);
 }
 
 bool
 Route::feeds (std::shared_ptr<Route> other)
 {
-	return _session._current_route_graph.feeds (std::dynamic_pointer_cast<Route> (shared_from_this ()), other);
+	return _session._current_route_graph.load ()->feeds (std::dynamic_pointer_cast<Route> (shared_from_this ()), other);
 }
 
 std::set<std::shared_ptr<Route>>
 Route::signal_sources (bool via_sends_only)
 {
 	std::set<std::shared_ptr<Route>> rv;
-	for (auto const& i : _session._current_route_graph.to (std::dynamic_pointer_cast<Route> (shared_from_this ()), via_sends_only)) {
+	for (auto const& i : _session._current_route_graph.load ()->to (std::dynamic_pointer_cast<Route> (shared_from_this ()), via_sends_only)) {
 		std::shared_ptr<Route> r = std::dynamic_pointer_cast<Route> (i);
 		if (r) {
 			rv.insert (r);

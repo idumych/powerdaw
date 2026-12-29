@@ -761,7 +761,7 @@ Session::destroy ()
 
 	/* drop GraphNode references */
 	_graph_chain.store (GraphChainPtr());
-	_current_route_graph = GraphEdges ();
+	_current_route_graph.store (GraphEdgesPtr (new GraphEdges));
 
 	_io_graph_chain[0].store (GraphChainPtr());
 	_io_graph_chain[1].store (GraphChainPtr());
@@ -2538,8 +2538,7 @@ Session::resort_routes ()
 
 	if (inital_connect_or_deletion_in_progress ()) {
 		/* drop any references during delete */
-		GraphEdges edges;
-		_current_route_graph = edges;
+		_current_route_graph.store (GraphEdgesPtr (new GraphEdges));
 		return;
 	}
 
@@ -2686,7 +2685,7 @@ Session::rechain_process_graph (GraphNodeList& g)
 			_graph_chain.store (GraphChainPtr ());
 		}
 
-		_current_route_graph = edges;
+		_current_route_graph.store (GraphEdgesPtr (new GraphEdges (edges)));
 
 		return true;
 	}
