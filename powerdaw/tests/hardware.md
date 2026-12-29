@@ -1,6 +1,6 @@
 # Testing PowerDAW on a real computer
 
-PowerDAW has only run in virtual machines so far. This list finds the most important
+PowerDAW has mostly run in virtual machines so far. This list finds the most important
 problems first, so stop anywhere. It takes about an hour, plus the long take.
 
 You need headphones or speakers, and a microphone (a headset or a laptop's own will do).
@@ -59,9 +59,9 @@ About a quarter of a second is what the virtual machine had.
 1. Track ▸ **Add audio track…**, *Number of tracks* 2, **Add**.
 2. Window ▸ **Mixer**. The microphone is usually on **Input 1**, so choose *Input 1* in the
    **Input** menu of both Audio 1 and Audio 2.
-3. In the session window, click **Record** in the header of Audio 1. Talk: its meter in the
-   mixer moves. It should stay below the line near the top. You don't hear yourself through
-   PowerDAW; that's intended.
+3. In the session window, click **Record** in the header of Audio 1. Talk: the meter
+   at the right end of that header moves. If the lamp on top of it lights, the input is too loud.
+   You don't hear yourself through PowerDAW, unless Transport ▸ **Hear armed tracks** is on.
 4. Click **Record** in the bar at the top, then **Play**. Clap about once a second for ten
    seconds. **Stop**.
 5. Click **Record** in the header of Audio 1 again to switch it off, then **Go to start**, **Play**.
@@ -127,6 +127,20 @@ different speeds; it's likely when they are two different devices.
 2. Quit, start again, open the session from **Recent sessions**.
 
 *Should happen:* the file sounds like the session, and the session looks as you left it.
+
+## 11. Newer features
+
+Work on a copy: File ▸ **Save as…**. Any of these, in any order:
+
+1. Drag over empty space to select several regions, and drag them to another bar. Alt+Z.
+2. Region ▸ **Stretch and pitch…** on a recording, 120 %. Does it sound right?
+3. Set **Snap to** to Bar, turn on **Metronome** and Transport ▸ **Count-in**, and record a few bars.
+   Do the claps lie on the bar lines?
+4. Select a region, Transport ▸ **Punch in and out**, and record over it. Only that part is replaced.
+5. In the Mixer, put two tracks in a group with the **Group** menu, and move one fader.
+6. File ▸ **Export…**, *Each track and bus, as its own file*.
+
+*Note:* clicks that sound uneven, and claps that are always early or late by the same amount.
 
 ## At the end
 
