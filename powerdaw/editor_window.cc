@@ -667,7 +667,7 @@ public:
 		int         from  = std::max (0, first - 2);
 		int         n     = last - from + 3;
 		std::vector<PeakData> peaks (n);
-		samplecnt_t got   = ar->read_peaks (&peaks[0], n, (samplecnt_t)(from * spp), (samplecnt_t)(n * spp), 0, spp);
+		samplecnt_t got   = ar->read_peaks (&peaks[0], n, ar->start_sample () + (samplecnt_t)(from * spp), (samplecnt_t)(n * spp), 0, spp);
 		float mid  = (r.top + 16 + r.bottom) / 2;
 		float half = (r.bottom - r.top - 18) / 2;
 		SetHighColor (225, 235, 250);
