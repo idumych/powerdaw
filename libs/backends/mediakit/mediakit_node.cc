@@ -25,6 +25,7 @@
 using namespace ARDOUR;
 
 static const int32 n_group_buffers = 4;
+static const bigtime_t max_behind = 500000; // how late the engine may be before it skips what it missed
 static const double max_jitter = 0.005; // seconds a stream's time stamps may wander before it counts as a new one
 
 /* the resampler for a source at that rate; NULL if there is none for the ratio */
@@ -275,9 +276,12 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 		run_cycle (event->event_time);
 		if (_running) {
 			_frames += _period;
-			if (_freewheel) {
-				const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
-				_start_time += std::max ((bigtime_t) 0, behind);
+			/* What comes late isn't heard, and an engine that's busy can take long to catch
+			 * up, or never do: go on from now then. Not at once: catching up loses nothing of
+			 * a recording, and this does. */
+			const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
+			if (behind > (_freewheel ? 0 : max_behind)) {
+				_start_time += behind;
 			}
 			media_timed_event next (_start_time + (bigtime_t) (1e6 * _frames / _rate), BTimedEventQueue::B_HANDLE_BUFFER);
 			EventQueue ()->AddEvent (next);
@@ -711,6 +715,14 @@ MediaKitNode::Disconnected (const media_source& producer, const media_destinatio
 		_ins[where.id].in.format = output_format (0);
 		update_capture_latency ();
 	}
+	/* The Media Kit now empties its cache of buffers from this source. That also takes
+	 * them out of the source's own buffer group, which runs dry after some restarts of
+	 * the engine, and their places in the system's list of 2,047 are lost until the media
+	 * server restarts. producer is part of the message it's handling: with another port
+	 * there, it finds nothing to remove. The cache goes with the node.
+	 * shortcut: a source that's reconnected often leaves its old buffers mapped until
+	 * the engine stops; drop this when the Media Kit leaves the source's buffers alone */
+	const_cast<media_source&> (producer).port = -1;
 }
 
 status_t

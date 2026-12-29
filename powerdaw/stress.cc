@@ -1,0 +1,752 @@
+/*
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: a stress test. Built instead
+ * of being shipped: `POWERDAW_STRESS=1 ./waf` makes build/powerdaw/PowerDAW-stress, the
+ * app with this file added. tools/renku/stress.sh runs it.
+ * GPL-2.0-or-later, like the rest of Ardour.
+ *
+ * It opens the session it's given and changes it at random while it plays, the way the
+ * windows do it: on the app thread, or by sending the windows their own messages. Every
+ * error and warning of the engine is printed with the change before it. From the
+ * environment:
+ *   STRESS_SEED     which random numbers (1)
+ *   STRESS_CHANGES  how many changes in each round (300)
+ *   STRESS_ROUNDS   how many times to save, close and open the session again (1)
+ *   STRESS_PAUSE    the longest time between two changes, in ms (60)
+ *   STRESS_ONLY     only changes whose name contains one of these words
+ */
+#include "app.h"
+#include "midi.h"
+#include "plugins.h"
+#include "routing.h"
+#include "windows.h"
+
+#include <ListView.h>
+#include <StringView.h>
+#include <OS.h>
+#include <image.h>
+#include <signal.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <sstream>
+
+#include "pbd/error.h"
+#include "pbd/receiver.h"
+#include "pbd/stateful_diff_command.h"
+
+#include "ardour/audioengine.h"
+#include "ardour/automation_control.h"
+#include "ardour/automation_list.h"
+#include "ardour/bundle.h"
+#include "ardour/internal_send.h"
+#include "ardour/io.h"
+#include "ardour/location.h"
+#include "ardour/lua_api.h"
+#include "ardour/midi_region.h"
+#include "ardour/playlist.h"
+#include "ardour/plugin_insert.h"
+#include "ardour/region_factory.h"
+#include "ardour/route.h"
+#include "ardour/session.h"
+#include "ardour/solo_isolate_control.h"
+#include "ardour/track.h"
+
+using namespace ARDOUR;
+using Temporal::Beats;
+using Temporal::timepos_t;
+
+typedef std::shared_ptr<Route> RoutePtr;
+typedef std::shared_ptr<Track> TrackPtr;
+
+static const char* const kReference = "Reference"; // a tone nothing touches: a gap in it is a dropout
+
+static std::mt19937      rng;
+static std::atomic<int>  errors, xruns, change;
+static std::atomic<const char*> doing ("start");
+
+static int      Random (int n) { return n > 0 ? rng () % n : 0; }
+static bool     Chance (int percent) { return Random (100) < percent; }
+static double   Fraction () { return Random (1001) / 1000.; }
+static Session* TheSession () { return App::Get ()->Session (); }
+
+static int
+Setting (const char* name, int otherwise)
+{
+	const char* v = getenv (name);
+	return v ? atoi (v) : otherwise;
+}
+
+class StressLog : public Receiver
+{
+	void receive (Transmitter::Channel channel, const char* text) override
+	{
+		if (channel == Transmitter::Error || channel == Transmitter::Warning || channel == Transmitter::Fatal) {
+			errors += channel != Transmitter::Warning;
+			fprintf (stderr, "STRESS %s after change %d (%s): %s\n", channel == Transmitter::Warning ? "warning" : "ERROR",
+			         change.load (), doing.load (), text);
+		}
+	}
+};
+
+/* ---- crashes ------------------------------------------------------------------- */
+
+/* Prints the calls that led here, for stress.sh to look up. Needs frame pointers (the
+ * development build has them). x86_64 only, like the rest so far. */
+static void
+PrintStack (addr_t pc, addr_t frame)
+{
+	char        text[8192];
+	size_t      used = 0;
+	thread_info me;
+	get_thread_info (find_thread (NULL), &me);
+	used += snprintf (text, sizeof (text), "STACK of thread %d \"%s\"\n", (int)me.thread, me.name);
+	for (int depth = 0; depth < 40 && used < sizeof (text) - 1200; ++depth) {
+		image_info image;
+		int32      cookie = 0;
+		while (get_next_image_info (0, &cookie, &image) == B_OK) {
+			if (pc >= (addr_t)image.text && pc < (addr_t)image.text + image.text_size) {
+				used += snprintf (text + used, sizeof (text) - used, "AT %s 0x%lx\n", image.name, pc - (addr_t)image.text);
+				break;
+			}
+		}
+		if (frame < (addr_t)me.stack_base || frame + 16 > (addr_t)me.stack_end) {
+			break;
+		}
+		pc    = ((addr_t*)frame)[1];
+		frame = ((addr_t*)frame)[0];
+	}
+	write (2, text, used);
+}
+
+static void
+OnSignal (int signal, siginfo_t*, void* context)
+{
+	static std::atomic<int> crashed;
+	const mcontext_t&       at = ((ucontext_t*)context)->uc_mcontext;
+	if (signal != SIGUSR2) {
+		if (crashed++) {
+			snooze (10000000); // the first one ends the program
+		}
+		fprintf (stderr, "STRESS CRASH signal %d after change %d (%s)\n", signal, change.load (), doing.load ());
+	}
+	PrintStack (at.rip, at.rbp);
+	if (signal == SIGUSR2) {
+		return;
+	}
+	/* what the others were doing */
+	thread_info info;
+	int32       cookie = 0;
+	while (get_next_thread_info (0, &cookie, &info) == B_OK) {
+		if (info.thread != find_thread (NULL)) {
+			send_signal (info.thread, SIGUSR2);
+			snooze (20000);
+		}
+	}
+	_exit (3);
+}
+
+static void
+CatchCrashes ()
+{
+	struct sigaction action;
+	memset (&action, 0, sizeof (action));
+	action.sa_sigaction = OnSignal;
+	action.sa_flags     = SA_SIGINFO | SA_RESTART;
+	for (int signal : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGUSR2 }) {
+		sigaction (signal, &action, NULL);
+	}
+}
+
+/* ---- picking things --------------------------------------------------------- */
+
+template <typename T> static T
+Pick (std::vector<T> const& from)
+{
+	return from.empty () ? T () : from[Random (from.size ())];
+}
+
+static RouteVector
+Routes (std::function<bool (RoutePtr)> wanted = [] (RoutePtr) { return true; })
+{
+	RouteVector out;
+	for (auto const& r : SortedRoutes (TheSession (), false)) {
+		if (r->name () != kReference && wanted (r)) {
+			out.push_back (r);
+		}
+	}
+	return out;
+}
+
+static bool IsTrack (RoutePtr r) { return r->is_track (); }
+static bool IsBus (RoutePtr r) { return !r->is_track (); }
+static bool IsMidi (RoutePtr r)
+{
+	TrackPtr t = std::dynamic_pointer_cast<Track> (r);
+	return t && t->data_type () == DataType::MIDI;
+}
+
+static bool
+PickRegion (TrackPtr& track, std::shared_ptr<Region>& region, bool midi = false)
+{
+	track = std::dynamic_pointer_cast<Track> (Pick (Routes (midi ? IsMidi : IsTrack)));
+	if (!track) {
+		return false;
+	}
+	std::shared_ptr<RegionList> all = track->playlist ()->region_list ();
+	region = Pick (std::vector<std::shared_ptr<Region>> (all->begin (), all->end ()));
+	return region != NULL;
+}
+
+static std::shared_ptr<PluginInsert>
+PickPlugin (RoutePtr& route)
+{
+	std::vector<std::pair<RoutePtr, std::shared_ptr<PluginInsert>>> all;
+	for (auto const& r : Routes ()) {
+		r->foreach_processor ([&] (std::weak_ptr<Processor> w) {
+			std::shared_ptr<PluginInsert> p = std::dynamic_pointer_cast<PluginInsert> (w.lock ());
+			if (p && p->display_to_user ()) {
+				all.push_back (std::make_pair (r, p));
+			}
+		});
+	}
+	auto picked = Pick (all);
+	route       = picked.first;
+	return picked.second;
+}
+
+static std::shared_ptr<AutomationControl>
+PickControl ()
+{
+	RoutePtr route = Pick (Routes ());
+	if (!route) {
+		return NULL;
+	}
+	std::vector<std::shared_ptr<AutomationControl>> all { route->gain_control (), route->mute_control () };
+	if (route->pan_azimuth_control ()) {
+		all.push_back (route->pan_azimuth_control ());
+	}
+	RoutePtr                      owner;
+	std::shared_ptr<PluginInsert> plugin = PickPlugin (owner);
+	if (plugin) {
+		for (auto const& p : plugin->what_can_be_automated ()) {
+			std::shared_ptr<AutomationControl> c = plugin->automation_control (p);
+			if (c && c->alist ()) {
+				all.push_back (c);
+			}
+		}
+	}
+	return Pick (all);
+}
+
+static double
+Within (std::shared_ptr<AutomationControl> c)
+{
+	return c->interface_to_internal (Fraction ());
+}
+
+template <typename W> static BWindow*
+Window ()
+{
+	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
+		if (W* w = dynamic_cast<W*> (be_app->WindowAt (i))) {
+			return w;
+		}
+	}
+	return NULL;
+}
+
+/* one of the mixer's plugin lists that has something to do that to */
+static void
+TellPluginList (uint32 what)
+{
+	BWindow* mixer = Window<MixerWindow> ();
+	if (!mixer || !mixer->Lock ()) {
+		return;
+	}
+	std::vector<BListView*>       lists;
+	std::function<void (BView*)> look = [&] (BView* v) {
+		for (BView* name = v; name; name = name->NextSibling ()) {
+			BStringView* text = dynamic_cast<BStringView*> (name);
+			if (text && !strcmp (text->Text (), kReference)) {
+				return; // its strip
+			}
+		}
+		for (; v; v = v->NextSibling ()) {
+			BListView* list = dynamic_cast<BListView*> (v);
+			if (list && !strcmp (list->Name (), "processors") && list->CountItems () > 1) {
+				lists.push_back (list);
+			}
+			look (v->ChildAt (0));
+		}
+	};
+	look (mixer->ChildAt (0));
+	if (BListView* list = Pick (lists)) {
+		const int32 first = what == 'Pmup'; // the menu has that disabled for the first one
+		list->Select (first + Random (list->CountItems () - first));
+		mixer->PostMessage (what, list);
+	}
+	mixer->Unlock ();
+}
+
+static void
+TellEditor (uint32 what, std::shared_ptr<Region> select = NULL)
+{
+	BWindow* editor = Window<EditorWindow> ();
+	if (!editor) {
+		return;
+	}
+	if (select) {
+		BMessage msg ('Esel');
+		msg.AddString ("id", select->id ().to_s ().c_str ());
+		editor->PostMessage (&msg);
+	}
+	BMessage msg (what);
+	msg.AddInt32 ("index", Random (SortedRoutes (TheSession (), false).size ()));
+	editor->PostMessage (&msg);
+}
+
+/* ---- changes ----------------------------------------------------------------- */
+
+static void
+AddTrack (bool midi)
+{
+	const std::string name  = "T" + std::to_string (Random (30));
+	Session*          s     = TheSession ();
+	const int         count = 1 + Random (2);
+	if (midi) {
+		s->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true, Pick (KnownPlugins (true)), NULL,
+		                   std::shared_ptr<RouteGroup> (), count, name, PresentationInfo::max_order, Normal, true);
+		return;
+	}
+	s->new_audio_track (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), count, name, PresentationInfo::max_order, Normal, true);
+}
+
+static void
+Connect ()
+{
+	RoutePtr r = Pick (Routes ());
+	if (!r) {
+		return;
+	}
+	Session* s = TheSession ();
+	if (Chance (25)) {
+		std::vector<std::shared_ptr<Bundle>> fit;
+		for (auto const& b : *s->bundles ()) {
+			if (b->ports_are_outputs () && b->nchannels () == r->n_inputs ()) {
+				fit.push_back (b);
+			}
+		}
+		std::shared_ptr<Bundle> b = Pick (fit);
+		b ? (void) r->input ()->connect_ports_to_bundle (b, true) : (void) r->input ()->disconnect ();
+		return;
+	}
+	/* only to buses that come later: no feedback */
+	RouteVector to = Routes ([r] (RoutePtr b) {
+		return IsBus (b) && (r->is_track () || r->id () < b->id ()) && b->input ()->bundle ()->nchannels ().n_audio () == r->n_outputs ().n_audio ();
+	});
+	to.push_back (s->master_out ());
+	RoutePtr bus = Pick (to);
+	Chance (10) ? (void) r->output ()->disconnect () : (void) r->output ()->connect_ports_to_bundle (bus->input ()->bundle (), true, true);
+}
+
+static void
+SendTo ()
+{
+	RoutePtr from = Pick (Routes ());
+	RoutePtr bus  = from ? Pick (Routes ([from] (RoutePtr b) { return IsBus (b) && b != from && (from->is_track () || from->id () < b->id ()); })) : NULL;
+	if (!bus) {
+		return;
+	}
+	std::shared_ptr<Send> send = from->internal_send_for (bus);
+	if (send && Chance (50)) {
+		from->remove_processor (send);
+		return;
+	}
+	if (!send) {
+		TheSession ()->add_internal_send (bus, from->before_processor_for_placement (PostFader), from);
+		send = from->internal_send_for (bus);
+	}
+	if (send) {
+		send->gain_control ()->set_value (Fraction (), PBD::Controllable::NoGroup);
+	}
+}
+
+static void
+AddPlugin ()
+{
+	RoutePtr                    r       = Pick (Routes ());
+	std::shared_ptr<PluginInfo> info    = Pick (KnownPlugins (false));
+	Session*                    session = TheSession ();
+	std::shared_ptr<Plugin>     plugin  = r && info ? info->load (*session) : NULL;
+	if (!plugin) {
+		return;
+	}
+	std::shared_ptr<PluginInsert> insert (new PluginInsert (*session, *r, plugin));
+	if (r->add_processor (insert, Chance (70) ? PreFader : PostFader) == 0 && Chance (30)) {
+		OpenPluginWindow (r, insert);
+	}
+}
+
+/* a copy of one of the regions, on some track of its type */
+static void
+CopyRegion ()
+{
+	TrackPtr                from;
+	std::shared_ptr<Region> region;
+	if (!PickRegion (from, region)) {
+		return;
+	}
+	TrackPtr  to      = std::dynamic_pointer_cast<Track> (Pick (Routes ([from] (RoutePtr r) { return r->is_track () && IsMidi (r) == IsMidi (from); })));
+	Session*  session = TheSession ();
+	auto      pl      = to->playlist ();
+	timepos_t at (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ()));
+	session->begin_reversible_command ("copy region");
+	pl->clear_changes ();
+	pl->add_region (RegionFactory::create (region, true, false), at);
+	session->add_stateful_diff_command (pl);
+	session->commit_reversible_command ();
+}
+
+static void
+EditRegion ()
+{
+	TrackPtr                track;
+	std::shared_ptr<Region> region;
+	if (!PickRegion (track, region)) {
+		return;
+	}
+	Session*          session = TheSession ();
+	const samplecnt_t length  = region->length_samples ();
+	const samplepos_t start   = region->position_sample ();
+	session->begin_reversible_command ("edit region");
+	region->clear_changes ();
+	switch (Random (3)) {
+		case 0: region->set_position (timepos_t (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ()))); break;
+		case 1:
+			region->trim_front (timepos_t (samplepos_t (start + length * Fraction () / 3)));
+			FixNegativeStart (session, region);
+			break;
+		case 2: region->trim_end (timepos_t (samplepos_t (start + length * (1 - Fraction () / 3)))); break;
+	}
+	session->add_stateful_diff_command (region);
+	session->commit_reversible_command ();
+}
+
+static void
+AddNotes ()
+{
+	TrackPtr                track;
+	std::shared_ptr<Region> region;
+	if (!PickRegion (track, region, true)) {
+		return;
+	}
+	std::shared_ptr<MidiRegion> midi    = std::dynamic_pointer_cast<MidiRegion> (region);
+	Session*                    session = TheSession ();
+	MidiModel::NoteDiffCommand* cmd     = midi->model ()->new_note_diff_command ("add notes");
+	std::vector<NoteItem>       notes   = RegionNotes (midi);
+	for (int i = 0; i < 4; ++i) {
+		cmd->add (NotePtr (new Evoral::Note<Beats> (0, midi->start ().beats () + Beats::from_double (Fraction () * 8), Beats (0, 480), 40 + Random (30), 60)));
+	}
+	if (!notes.empty () && Chance (50)) {
+		cmd->remove (Pick (notes).note);
+	}
+	session->begin_reversible_command ("add notes");
+	midi->model ()->apply_diff_command_as_subcommand (*session, cmd);
+	session->commit_reversible_command ();
+}
+
+static void
+EditAutomation ()
+{
+	std::shared_ptr<AutomationControl> c = PickControl ();
+	if (!c || !c->alist () || c->alist ()->in_write_pass ()) {
+		return;
+	}
+	Session*                        session = TheSession ();
+	std::shared_ptr<AutomationList> list    = c->alist ();
+	XMLNode*                        before  = &list->get_state ();
+	if (!list->empty () && Chance (30)) {
+		list->erase (list->begin ());
+	} else {
+		list->editor_add (timepos_t (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ())), Within (c), false);
+	}
+	session->begin_reversible_command ("edit automation");
+	session->add_command (list->memento_command (before, &list->get_state ()));
+	session->commit_reversible_command ();
+}
+
+static void
+PlayLoop (bool on)
+{
+	Session* s = TheSession ();
+	if (on && !s->locations ()->auto_loop_location ()) {
+		Location* loc = new Location (*s, timepos_t (0), timepos_t (samplepos_t (3 * s->nominal_sample_rate ())), "Loop", Location::IsAutoLoop);
+		s->locations ()->add (loc, true);
+		s->set_auto_loop_location (loc);
+	}
+	s->request_play_loop (on, true);
+	if (!s->transport_rolling ()) {
+		s->request_roll (TRS_UI);
+	}
+}
+
+static void
+CloseSomeWindow ()
+{
+	std::vector<BWindow*> all;
+	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
+		BWindow* w = be_app->WindowAt (i);
+		if (!dynamic_cast<EditorWindow*> (w) && w->Look () == B_TITLED_WINDOW_LOOK) {
+			all.push_back (w);
+		}
+	}
+	if (BWindow* w = Pick (all)) {
+		w->PostMessage (B_QUIT_REQUESTED);
+	}
+}
+
+struct Change {
+	const char*            name;
+	int                    weight;
+	std::function<void ()> make;
+	int                    count = 0;
+	int                    xruns = 0;
+	bigtime_t              total = 0, longest = 0;
+};
+
+static size_t least_routes = 8, most_routes = 40;
+
+static std::vector<Change> changes = {
+	{ "add audio track", 8, [] { if (Routes ().size () < most_routes) AddTrack (false); } },
+	{ "add MIDI track", 6, [] { if (Routes ().size () < most_routes) AddTrack (true); } },
+	{ "add bus", 6, [] {
+		if (Routes ().size () < most_routes) {
+			TheSession ()->new_audio_route (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), 1, "B" + std::to_string (Random (10)),
+			                                PresentationInfo::AudioBus, PresentationInfo::max_order);
+		}
+	} },
+	{ "remove route", 14, [] {
+		if (Routes ().size () > least_routes) {
+			std::weak_ptr<Route> r = Pick (Routes ());
+			RemoveRoute (*TheSession (), r);
+		}
+	} },
+	{ "rename route", 6, [] { if (RoutePtr r = Pick (Routes ())) r->set_name ((r->is_track () ? "T" : "B") + std::to_string (Random (30))); } },
+	{ "connect", 8, Connect },
+	{ "send", 8, SendTo },
+	{ "add plugin", 10, AddPlugin },
+	{ "list: open plugin", 4, [] { TellPluginList ('Popn'); } },
+	{ "list: bypass plugin", 4, [] { TellPluginList ('Pbyp'); } },
+	{ "list: move plugin up", 3, [] { TellPluginList ('Pmup'); } },
+	{ "list: move plugin down", 3, [] { TellPluginList ('Pmdn'); } },
+	{ "list: remove plugin", 4, [] { TellPluginList ('Prem'); } },
+	{ "remove plugin", 3, [] { RoutePtr r; auto p = PickPlugin (r); if (p) r->remove_processor (p); } },
+	{ "control", 8, [] { auto c = PickControl (); if (c) c->set_value (Within (c), PBD::Controllable::NoGroup); } },
+	{ "solo", 2, [] { if (RoutePtr r = Pick (Routes ())) r->solo_control ()->set_value (Chance (20), PBD::Controllable::NoGroup); } },
+	{ "automation lane", 4, [] { TellEditor ('Klan'); } },
+	{ "automation point", 8, EditAutomation },
+	{ "automation mode", 5, [] {
+		auto            c        = PickControl ();
+		const AutoState states[] = { Off, Play, Play, Write, Touch };
+		if (c && c->alist ()) c->set_automation_state (states[Random (5)]);
+	} },
+	{ "copy region", 8, CopyRegion },
+	{ "edit region", 8, EditRegion },
+	{ "split region", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Espl', r); } },
+	{ "delete region", 3, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edel', r); } },
+	{ "add MIDI region", 6, [] {
+		TrackPtr t = std::dynamic_pointer_cast<Track> (Pick (Routes (IsMidi)));
+		if (t) CreateMidiRegion (TheSession (), t, Fraction () * 4 * TheSession ()->nominal_sample_rate ());
+	} },
+	{ "add notes", 6, AddNotes },
+	{ "piano roll", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r, true)) OpenPianoRoll (TheSession (), t, r); } },
+	{ "undo", 6, [] { TellEditor ('Eund'); } },
+	{ "redo", 3, [] { TellEditor ('Ered'); } },
+	{ "mixer window", 2, [] { BMessage m (kMsgShowMixer); App::Get ()->MessageReceived (&m); } },
+	{ "close a window", 6, CloseSomeWindow },
+	{ "locate", 3, [] { TheSession ()->request_locate (Fraction () * 3 * TheSession ()->nominal_sample_rate ()); } },
+	{ "loop", 3, [] { PlayLoop (Chance (80)); } },
+	{ "stop or play", 2, [] { TheSession ()->transport_rolling () ? TheSession ()->request_stop () : TheSession ()->request_roll (TRS_UI); } },
+	{ "save", 1, [] { TheSession ()->save_state (""); } },
+};
+
+/* ---- running ------------------------------------------------------------------- */
+
+/* makes the change on the app thread and waits for it */
+static bigtime_t
+Do (const char* name, std::function<void ()> f)
+{
+	static sem_id done = create_sem (0, "stress");
+	doing              = name;
+	bigtime_t took     = 0;
+	RunInApp ([&] {
+		took = system_time ();
+		f ();
+		took = system_time () - took;
+		release_sem (done);
+	});
+	if (acquire_sem_etc (done, 1, B_RELATIVE_TIMEOUT, 60000000) != B_OK) {
+		fprintf (stderr, "STRESS HANGS in change %d (%s)\n", change.load (), name);
+		abort ();
+	}
+	return took;
+}
+
+static void
+AddReference ()
+{
+	Session* s = TheSession ();
+	for (auto const& r : SortedRoutes (s, false)) {
+		if (r->name () == kReference) {
+			return;
+		}
+	}
+	std::shared_ptr<Processor> tone = LuaAPI::new_luaproc (s, "Renku Test Tone");
+	if (tone) {
+		RoutePtr r = s->new_audio_route (2, 2, std::shared_ptr<RouteGroup> (), 1, kReference, PresentationInfo::AudioBus, PresentationInfo::max_order).front ();
+		r->add_processor (tone, PreFader);
+		r->solo_isolate_control ()->set_value (1, PBD::Controllable::NoGroup);
+	}
+}
+
+/* the tone must get to the master, whatever is done to the other tracks */
+static void
+ToneIsThere ()
+{
+	static bool there;
+	Session*    s   = TheSession ();
+	bool        now = false; // connected, with the tone still in it
+	for (auto const& r : SortedRoutes (s, false)) {
+		if (r->name () == kReference && s->master_out ()) {
+			now = r->nth_plugin (0) && r->output ()->connected_to (s->master_out ()->input ()) && !r->muted () && s->master_out ()->output ()->connected ();
+		}
+	}
+	if (there && !now) {
+		fprintf (stderr, "STRESS ERROR: the reference tone was cut off by change %d (%s)\n", change.load (), doing.load ());
+		++errors;
+	}
+	there = now;
+}
+
+/* What the engine is still busy with can make the session dirty again: then the app asks
+ * whether to save it, and nobody answers. */
+static void
+SaveClean ()
+{
+	for (int i = 0; i < 100 && (i == 0 || TheSession ()->dirty ()); ++i) {
+		TheSession ()->save_state ("");
+	}
+}
+
+static int32
+Drive (void*)
+{
+	while (!be_app || !App::Get ()->Session ()) {
+		snooze (100000);
+	}
+	CatchCrashes ();
+	static StressLog log;
+	log.listen_to (PBD::warning);
+	log.listen_to (PBD::error);
+	log.listen_to (PBD::fatal);
+	PBD::ScopedConnection xrun;
+	AudioEngine::instance ()->Xrun.connect_same_thread (xrun, [] { ++xruns; });
+
+	const int   seed = Setting ("STRESS_SEED", 1), rounds = Setting ("STRESS_ROUNDS", 1);
+	const int   count = Setting ("STRESS_CHANGES", 300), pause = Setting ("STRESS_PAUSE", 60);
+	const char* only = getenv ("STRESS_ONLY");
+	rng.seed (seed);
+	int total = 0;
+	for (Change& c : changes) {
+		std::istringstream words (only ? only : "");
+		bool               wanted = !only;
+		for (std::string w; words >> w;) {
+			wanted |= strstr (c.name, w.c_str ()) != NULL;
+		}
+		c.weight = wanted ? c.weight : 0;
+		total += c.weight;
+	}
+	const std::string folder = TheSession ()->path ();
+	bigtime_t         began  = system_time ();
+	bigtime_t         slowest_open = 0, slowest_close = 0;
+
+	for (int round = 1; round <= rounds; ++round) {
+		Do ("start playing", [] {
+			AddReference ();
+			while (Routes ().size () < least_routes) {
+				AddTrack (Chance (40));
+			}
+			BMessage m (kMsgShowMixer);
+			App::Get ()->MessageReceived (&m);
+			PlayLoop (true);
+		});
+		snooze (1000000);
+		xruns = round == 1 ? 0 : xruns.load ();
+		for (int i = 0; i < count; ++i) {
+			int which = Random (total);
+			Change* c = &changes[0];
+			while (which >= c->weight) {
+				which -= c++->weight;
+			}
+			++change;
+			const int before = xruns;
+			if (getenv ("STRESS_VERBOSE")) {
+				fprintf (stderr, "STRESS %d %s\n", change.load (), c->name);
+			}
+			const bigtime_t took = Do (c->name, [c] {
+				c->make ();
+				ToneIsThere ();
+			});
+			snooze (1000 * Random (pause));
+			++c->count;
+			c->xruns += xruns - before;
+			c->total += took;
+			c->longest = std::max (c->longest, took);
+		}
+		/* whatever happened, it must still play */
+		samplepos_t at = 0;
+		Do ("play on", [] { PlayLoop (true); });
+		snooze (1500000);
+		Do ("still playing?", [&] { at = TheSession ()->transport_rolling () ? TheSession ()->audible_sample () : -1; });
+		snooze (200000);
+		Do ("still playing?", [&] {
+			if (at < 0 || at == TheSession ()->audible_sample ()) {
+				fprintf (stderr, "STRESS ERROR: the transport is stuck after change %d\n", change.load ());
+				++errors;
+			}
+		});
+		slowest_close = std::max (slowest_close, Do ("close session", [] {
+			SaveClean ();
+			BMessage m (kMsgCloseSession);
+			App::Get ()->MessageReceived (&m);
+		}));
+		if (round == rounds) {
+			break;
+		}
+		slowest_open = std::max (slowest_open, Do ("open session", [folder] {
+			BMessage m (kMsgOpenPath);
+			m.AddString ("path", folder.c_str ());
+			App::Get ()->MessageReceived (&m);
+		}));
+	}
+	for (Change const& c : changes) {
+		if (c.count) {
+			printf ("%-24s %5d times, mean %7.1f ms, longest %7.1f ms, %d xruns\n", c.name, c.count, c.total / 1000. / c.count, c.longest / 1000., c.xruns);
+		}
+	}
+	printf ("STRESS DONE seed %d, rounds %d, changes %d, errors %d, xruns %d, %.0f s, longest close %.1f s, open %.1f s\n", seed, rounds,
+	        change.load (), errors.load (), xruns.load (), (system_time () - began) / 1e6, slowest_close / 1e6, slowest_open / 1e6);
+	fflush (stdout);
+	be_app->PostMessage (B_QUIT_REQUESTED);
+	return 0;
+}
+
+/* no hook in the app: this waits for it */
+static thread_id driver = [] {
+	thread_id t = spawn_thread (Drive, "stress", B_NORMAL_PRIORITY, NULL);
+	resume_thread (t);
+	return t;
+}();

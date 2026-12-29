@@ -387,6 +387,12 @@ TransportFSM::process_event (Event& ev, bool already_deferred, bool& deferred)
 		case DeclickToLocate:
 			interrupt_locate (ev);
 			break;
+		case DeclickToStop:
+			if (!already_deferred) {
+				defer (ev);
+			}
+			deferred = true;
+			break;
 		default:
 			bad_transition (ev); return false;
 		}

@@ -54,6 +54,15 @@ def build(bld):
     obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation', '-Wl,-rpath,$ORIGIN' ]
     obj.install_path = os.path.join(bld.env['LIBDIR'])
 
+    # the app with a stress test in it, never installed: see stress.cc
+    if os.environ.get('POWERDAW_STRESS'):
+        stress              = bld (features = 'cxx c cxxprogram')
+        for a in ['cxxflags', 'includes', 'use', 'defines', 'uselib', 'lib', 'linkflags']:
+            setattr(stress, a, getattr(obj, a))
+        stress.source       = sources + ['stress.cc']
+        stress.target       = 'PowerDAW-stress'
+        stress.install_path = None
+
     # resources: rc compiles the .rdef files, xres adds them to the binary
     rsrc = bld(rule = 'rc -o ${TGT} ${SRC}',
                source = ['PowerDAW.rdef', 'icon.rdef'],

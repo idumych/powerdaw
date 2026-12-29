@@ -96,8 +96,9 @@ Amp::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t /*end_sample*/,
 				for (MidiBuffer::iterator m = mb.begin(); m != mb.end(); ++m) {
 					Evoral::Event<MidiBuffer::TimeType> ev = *m;
 					if (ev.is_note_on()) {
-						assert(ev.time() >= 0 && ev.time() < nframes);
-						ev.scale_velocity (fabsf (gab[ev.time()]));
+						/* notes chased after a locate come at -1, to be the first: see DiskReader */
+						assert(ev.time() >= -1 && ev.time() < nframes);
+						ev.scale_velocity (fabsf (gab[std::max<MidiBuffer::TimeType> (0, ev.time())]));
 					}
 				}
 			}

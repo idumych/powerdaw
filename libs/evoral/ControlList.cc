@@ -955,6 +955,13 @@ ControlList::add (timepos_t const& time, double value, bool with_guards, bool wi
 			most_recent_insert_iterator = lower_bound (_events.begin (), _events.end (), &cp, time_comparator);
 		}
 
+		/* During a write pass the iterator can be somewhere else: the transport went back to
+		 * the start of a loop, or the list was edited. Points must stay in order. */
+		iterator const next = most_recent_insert_iterator;
+		if ((next != _events.end () && (*next)->when < when) || (next != _events.begin () && (*std::prev (next))->when > when)) {
+			most_recent_insert_iterator = lower_bound (_events.begin (), _events.end (), &cp, time_comparator);
+		}
+
 		/* OK, now we're really ready to add a new point */
 
 		if (most_recent_insert_iterator == _events.end ()) {

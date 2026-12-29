@@ -170,8 +170,8 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 		Location* loc;
 		if  (_session.config.get_punch_in () && 0 != (loc = _session.locations()->auto_punch_location ())) {
 			_capture_start_sample = loc->start_sample ();
-		} else if (_loop_location) {
-			_capture_start_sample = _loop_location->start_sample ();
+		} else if (0 != (loc = _loop_location)) { // the butler thread can reset it while this runs
+			_capture_start_sample = loc->start_sample ();
 			if (_last_possibly_recording & transport_rolling) {
 				/* Enabled while looping. transport_sample is already ahead by
 				 * the playback latency. run() adds what is left of the latency
@@ -224,8 +224,8 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 		Location* loc;
 		if  (_session.config.get_punch_in () && 0 != (loc = _session.locations()->auto_punch_location ())) {
 			_capture_start_sample = loc->start_sample ();
-		} else if (_loop_location) {
-			_capture_start_sample = _loop_location->start_sample ();
+		} else if (0 != (loc = _loop_location)) {
+			_capture_start_sample = loc->start_sample ();
 		} else if ((possibly_recording & rec_ready) == rec_ready) {
 			/* count-in, pre-roll */
 			_capture_start_sample = _session.transport_sample ();

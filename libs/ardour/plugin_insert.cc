@@ -683,9 +683,10 @@ void
 PluginInsert::automation_run (samplepos_t start, pframes_t nframes, bool only_active)
 {
 	// XXX does not work when rolling backwards
-	if (_loop_location && nframes > 0) {
-		const samplepos_t loop_start = _loop_location->start_sample ();
-		const samplepos_t loop_end   = _loop_location->end_sample ();
+	const Location* const loc = _loop_location; // the butler thread can reset it while this runs
+	if (loc && nframes > 0) {
+		const samplepos_t loop_start = loc->start_sample ();
+		const samplepos_t loop_end   = loc->end_sample ();
 		const samplecnt_t looplen    = loop_end - loop_start;
 
 		samplecnt_t remain = nframes;
@@ -712,8 +713,9 @@ PluginInsert::find_next_event (timepos_t const & now, timepos_t const & end, Evo
 {
 	bool rv = Automatable::find_next_event (now, end, next_event, only_active);
 
-	if (_loop_location && now < end) {
-		const timepos_t loop_end = _loop_location->end ();
+	const Location* const loc = _loop_location; // see automation_run ()
+	if (loc && now < end) {
+		const timepos_t loop_end = loc->end ();
 		assert (now < loop_end); // due to map_loop_range ()
 		if (end > loop_end) {
 			next_event.when = loop_end;
