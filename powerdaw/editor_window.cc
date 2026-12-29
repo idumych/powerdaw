@@ -52,6 +52,7 @@
 #include "ardour/file_source.h"
 
 #include <glibmm/fileutils.h>
+#include <mutex>
 #include "ardour/location.h"
 #include "ardour/playlist.h"
 #include "ardour/rc_configuration.h"
@@ -1168,12 +1169,20 @@ Item (const char* label, uint32 what, char shortcut = 0, uint32 modifiers = 0, B
 	return item;
 }
 
+/* the window whose shortcuts work in the others too */
+static std::mutex shortcuts_lock;
+static BMessenger shortcuts_target;
+
 EditorWindow::EditorWindow (ARDOUR::Session* session)
 	: BWindow (BRect (60, 60, 1100, 640), "PowerDAW", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 	, _session (session)
 	, _runner (NULL)
 	, _region_signature (0)
 {
+	{
+		std::lock_guard<std::mutex> lm (shortcuts_lock);
+		shortcuts_target = BMessenger (NULL, this);
+	}
 	BMenuBar* bar  = new BMenuBar ("menu");
 	BMenu*    file = new BMenu ("File");
 	file->AddItem (Item ("New session…", kMsgNewSession, 'N', 0, be_app));
@@ -1517,17 +1526,14 @@ EditorShortcut (BMessage* msg)
 	    || msg->FindString ("bytes", &bytes) != B_OK || !bytes || strchr ("wWqQ", bytes[0])) {
 		return false; // every window has its own Close and Quit
 	}
-	for (int32 i = 0; i < be_app->CountWindows (); ++i) {
-		EditorWindow* w = dynamic_cast<EditorWindow*> (be_app->WindowAt (i));
-		if (w) {
-			/* to its preferred handler and without this window's views: a BWindow
-			 * looks for shortcuts only in keys that went to its focus */
-			BMessage key (*msg);
-			key.RemoveName ("_token");
-			return BMessenger (NULL, w).SendMessage (&key) == B_OK;
-		}
-	}
-	return false;
+	/* not found through be_app: that waits for the app, which waits for this window
+	 * if it is closing the session.
+	 * To its preferred handler and without this window's views: a BWindow
+	 * looks for shortcuts only in keys that went to its focus */
+	BMessage key (*msg);
+	key.RemoveName ("_token");
+	std::lock_guard<std::mutex> lm (shortcuts_lock);
+	return shortcuts_target.SendMessage (&key) == B_OK;
 }
 
 void
