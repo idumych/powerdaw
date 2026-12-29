@@ -731,6 +731,7 @@ Drive (void*)
 			}
 		});
 		slowest_close = std::max (slowest_close, Do ("close session", [] {
+			StopTransport (TheSession ()); // ends automation passes, or the app asks whether to save them
 			SaveClean ();
 			BMessage m (kMsgCloseSession);
 			App::Get ()->MessageReceived (&m);
