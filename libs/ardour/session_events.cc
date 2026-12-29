@@ -246,8 +246,13 @@ SessionEventManager::merge_event (SessionEvent* ev)
 	default:
 		for (Events::iterator i = events.begin(); i != events.end(); ++i) {
 			if ((*i)->type == ev->type && (*i)->action_sample == ev->action_sample) {
-			  error << string_compose(_("Session: cannot have two events of type %1 at the same sample (%2)."),
-						  enum_2_string (ev->type), ev->action_sample) << endmsg;
+				/* Each start of the transport queues one of these for when the preroll ends,
+				 * and a stop or locate before that leaves it queued: once is enough. */
+				if (ev->type != SessionEvent::TransportStateChange) {
+					error << string_compose(_("Session: cannot have two events of type %1 at the same sample (%2)."),
+							enum_2_string (ev->type), ev->action_sample) << endmsg;
+				}
+				delete ev;
 				return;
 			}
 		}
