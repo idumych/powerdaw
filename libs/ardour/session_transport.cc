@@ -573,26 +573,30 @@ Session::start_transport (bool after_loop)
 			const double num = tempometric.divisions_per_bar ();
 			/* XXX possible optimization: get meter and BBT time in one call */
 			const Temporal::BBT_Time bbt = tmap->bbt_at (timepos_t (_transport_sample));
-			const double bar_fract = (bbt.beats - 1.0 + bbt.ticks / (double)Temporal::ticks_per_beat) / tempometric.divisions_per_bar();
+			double bar_fract = (bbt.beats - 1.0 + bbt.ticks / (double)Temporal::ticks_per_beat) / tempometric.divisions_per_bar();
+			if (1.0 - bar_fract < 1.0 / Temporal::ticks_per_beat) {
+				/* the sample just before a bar line is on it */
+				bar_fract = 0;
+			}
 
 			_count_in_samples = tempometric.samples_per_bar (_current_sample_rate);
 
 			double dt = _count_in_samples / num;
-			if (bar_fract == 0) {
-				/* at bar boundary, count-in 2 bars before start. */
-				_count_in_samples *= 2;
-			} else {
-				/* beats left after full bar until roll position */
-				_count_in_samples *= 1. + bar_fract;
-			}
+			/* one bar, and the beats from the bar line to the roll position */
+			_count_in_samples *= 1. + bar_fract;
+
+			int clickbeat = 0;
+			samplepos_t cf = _transport_sample - _count_in_samples;
+			samplecnt_t offset = _click_io->connected_latency (true);
+
+			/* clicks are played ahead by the output latency: start that much
+			 * earlier, or the first one is late */
+			_count_in_samples += offset;
 
 			if (_count_in_samples > _remaining_latency_preroll) {
 				_remaining_latency_preroll = _count_in_samples;
 			}
 
-			int clickbeat = 0;
-			samplepos_t cf = _transport_sample - _count_in_samples;
-			samplecnt_t offset = _click_io->connected_latency (true);
 			clear_clicks ();
 			_clicks_cleared = cf;
 			while (cf < _transport_sample + offset) {
