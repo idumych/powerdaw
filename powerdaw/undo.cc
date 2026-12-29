@@ -201,7 +201,7 @@ public:
 		if (!route || !route->processor_by_id (_insert->id ())) {
 			return 0;
 		}
-		const Order     order      = VisibleIDs (route);
+		const Order          order      = VisibleIDs (route);
 		const SideChainInput side_chain = SideChainOf (_insert);
 		SetSideChain (_insert, SideChainInput ()); // or the engine removes the sends some time later
 		int rv = route->remove_processor (_insert, NULL, true, true);
@@ -341,7 +341,7 @@ public:
 			return 0;
 		}
 		std::shared_ptr<XMLNode> state (&send->get_state ());
-		state->remove_property ("bitslot"); // its number: the engine doesn't free it, a new one is as good
+		state->remove_property ("bitslot"); // its number: another send can have it by now, a new one is as good
 		const Order              order = VisibleIDs (route);
 		int                      rv    = route->remove_processor (send);
 		if (rv == 0) {

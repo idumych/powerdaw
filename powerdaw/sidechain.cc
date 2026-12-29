@@ -142,7 +142,8 @@ SetSideChain (InsertPtr insert, SideChainInput const& to)
 	insert->sidechain_input ()->disconnect ();
 	bool done = true;
 	for (auto const& w : to.from) {
-		if (RoutePtr from = w.lock ()) {
+		RoutePtr from = w.lock ();
+		if (from && route && !MakesLoop (from, route)) { // undo can come after new connections
 			done &= Feed (insert, from);
 		}
 	}
