@@ -15,9 +15,12 @@
  *   STRESS_ONLY     only changes whose name contains one of these words
  */
 #include "app.h"
+#include "automation.h"
+#include "fades.h"
 #include "midi.h"
 #include "plugins.h"
 #include "routing.h"
+#include "undo.h"
 #include "windows.h"
 
 #include <ListView.h>
@@ -385,7 +388,7 @@ AddPlugin ()
 		return;
 	}
 	std::shared_ptr<PluginInsert> insert (new PluginInsert (*session, *r, plugin));
-	if (r->add_processor (insert, Chance (70) ? PreFader : PostFader) == 0 && Chance (30)) {
+	if (AddPluginStep (r, insert) == 0 && Chance (30)) {
 		OpenPluginWindow (r, insert);
 	}
 }
@@ -403,11 +406,7 @@ CopyRegion ()
 	Session*  session = TheSession ();
 	auto      pl      = to->playlist ();
 	timepos_t at (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ()));
-	session->begin_reversible_command ("copy region");
-	pl->clear_changes ();
-	pl->add_region (RegionFactory::create (region, true, false), at);
-	session->add_stateful_diff_command (pl);
-	session->commit_reversible_command ();
+	EditPlaylists (session, "copy region", { pl }, [=] { pl->add_region (RegionFactory::create (region, true, false), at); });
 }
 
 static void
@@ -421,18 +420,30 @@ EditRegion ()
 	Session*          session = TheSession ();
 	const samplecnt_t length  = region->length_samples ();
 	const samplepos_t start   = region->position_sample ();
-	session->begin_reversible_command ("edit region");
-	region->clear_changes ();
-	switch (Random (3)) {
-		case 0: region->set_position (timepos_t (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ()))); break;
-		case 1:
-			region->trim_front (timepos_t (samplepos_t (start + length * Fraction () / 3)));
-			FixNegativeStart (session, region);
-			break;
-		case 2: region->trim_end (timepos_t (samplepos_t (start + length * (1 - Fraction () / 3)))); break;
+	EditPlaylists (session, "edit region", { track->playlist () }, [=] {
+		switch (Random (3)) {
+			case 0:
+				region->set_position (timepos_t (samplepos_t (Fraction () * 4 * session->nominal_sample_rate ())));
+				RaiseIfHidden (region);
+				break;
+			case 1:
+				region->trim_front (timepos_t (samplepos_t (start + length * Fraction () / 3)));
+				FixNegativeStart (session, region);
+				break;
+			case 2: region->trim_end (timepos_t (samplepos_t (start + length * (1 - Fraction () / 3)))); break;
+		}
+	});
+}
+
+static void
+EditFade ()
+{
+	TrackPtr                track;
+	std::shared_ptr<Region> region;
+	if (PickRegion (track, region)) {
+		const FadeEnd end = Chance (50) ? FadeIn : FadeOut;
+		SetFadeLength (TheSession (), region, end, FadeLimit (region, end, region->length_samples () * Fraction ()));
 	}
-	session->add_stateful_diff_command (region);
-	session->commit_reversible_command ();
 }
 
 static void
@@ -543,8 +554,8 @@ static std::vector<Change> changes = {
 	{ "list: move plugin up", 3, [] { TellPluginList ('Pmup'); } },
 	{ "list: move plugin down", 3, [] { TellPluginList ('Pmdn'); } },
 	{ "list: remove plugin", 4, [] { TellPluginList ('Prem'); } },
-	{ "remove plugin", 3, [] { RoutePtr r; auto p = PickPlugin (r); if (p) r->remove_processor (p); } },
-	{ "control", 8, [] { auto c = PickControl (); if (c) c->set_value (Within (c), PBD::Controllable::NoGroup); } },
+	{ "remove plugin", 3, [] { RoutePtr r; auto p = PickPlugin (r); if (p) RemovePluginStep (r, p); } },
+	{ "control", 8, [] { auto c = PickControl (); if (c) SetAutomated (c, Within (c)); } },
 	{ "solo", 2, [] { if (RoutePtr r = Pick (Routes ())) r->solo_control ()->set_value (Chance (20), PBD::Controllable::NoGroup); } },
 	{ "automation lane", 4, [] { TellEditor ('Klan'); } },
 	{ "automation point", 8, EditAutomation },
@@ -555,6 +566,7 @@ static std::vector<Change> changes = {
 	} },
 	{ "copy region", 8, CopyRegion },
 	{ "edit region", 8, EditRegion },
+	{ "fade", 6, EditFade },
 	{ "split region", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Espl', r); } },
 	{ "delete region", 3, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edel', r); } },
 	{ "add MIDI region", 6, [] {
@@ -563,8 +575,8 @@ static std::vector<Change> changes = {
 	} },
 	{ "add notes", 6, AddNotes },
 	{ "piano roll", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r, true)) OpenPianoRoll (TheSession (), t, r); } },
-	{ "undo", 6, [] { TellEditor ('Eund'); } },
-	{ "redo", 3, [] { TellEditor ('Ered'); } },
+	{ "undo", 10, [] { TellEditor ('Eund'); } },
+	{ "redo", 5, [] { TellEditor ('Ered'); } },
 	{ "mixer window", 2, [] { BMessage m (kMsgShowMixer); App::Get ()->MessageReceived (&m); } },
 	{ "close a window", 6, CloseSomeWindow },
 	{ "locate", 3, [] { TheSession ()->request_locate (Fraction () * 3 * TheSession ()->nominal_sample_rate ()); } },

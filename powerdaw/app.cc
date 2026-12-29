@@ -236,6 +236,9 @@ App::ArgvReceived (int32 argc, char** argv)
 {
 	if (argc > 1) {
 		BPath path (argv[argc - 1]);
+		if (BEntry (path.Path ()).IsFile ()) {
+			path.GetParent (&path); // a .ardour file opens the folder it is in
+		}
 		std::string folder = path.Path () ? path.Path () : argv[argc - 1];
 		if (_editor || _start) {
 			OpenSession (folder);

@@ -342,6 +342,9 @@ private:
 	/* index and before count in the list as it is now */
 	void MoveTo (int32 index, int32 before)
 	{
+		if (!Item (index) || before < 0) {
+			return; // the list changed while the menu was open
+		}
 		Move (_route, Item (index)->processor,
 		      before < CountItems () ? Item (before)->processor : WeakProcessor ());
 	}

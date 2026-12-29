@@ -689,7 +689,7 @@ private:
 				if (!c || (c->flags () & PBD::Controllable::HiddenControl)) {
 					continue;
 				}
-				row.control = c;
+				row.control = std::shared_ptr<AutomationControl> (insert, c.get ()); // who holds it holds its plugin too
 			} else {
 				row.output = i;
 			}
@@ -704,11 +704,12 @@ private:
 			if (row.desc.datatype == Variant::PATH || row.desc.datatype == Variant::STRING) {
 				row.key = row.desc.key;
 			} else {
-				row.control = std::dynamic_pointer_cast<AutomationControl> (
+				std::shared_ptr<AutomationControl> c = std::dynamic_pointer_cast<AutomationControl> (
 					insert->control (Evoral::Parameter (PluginPropertyAutomation, 0, row.desc.key)));
-				if (row.control.expired ()) {
+				if (!c) {
 					continue;
 				}
+				row.control = std::shared_ptr<AutomationControl> (insert, c.get ());
 			}
 			AddRow (row, "");
 		}
