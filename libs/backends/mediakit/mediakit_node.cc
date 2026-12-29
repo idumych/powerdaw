@@ -51,7 +51,6 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 	, _n_out (n_out)
 	, _read (0)
 	, _capture_latency (period)
-	, _late_inputs (0)
 	, _inbuf (n_in, std::vector<float> (period, 0.f))
 	, _outbuf (n_out, std::vector<float> (period, 0.f))
 	, _running (false)
@@ -82,6 +81,7 @@ MediaKitNode::MediaKitNode (const char* name, int n_in, int n_out, float rate, s
 		in.anchored = false;
 		in.anchor = in.received = in.written = 0;
 		in.skew = 0;
+		in.late = 0;
 		_ins.push_back (in);
 	}
 	/* after the mono outputs: the stereo pair, then all channels if there are more */
@@ -183,7 +183,9 @@ MediaKitNode::update_capture_latency ()
 		}
 	}
 	_capture_latency = buffer > 0 ? (int64_t) (buffer + _period + max_jitter * _rate) : (int64_t) _period;
-	_late_inputs = 0;
+	for (std::vector<In>::iterator i = _ins.begin (); i != _ins.end (); ++i) {
+		i->late = 0;
+	}
 }
 
 /* forget what was received: positions start anew */
@@ -194,9 +196,9 @@ MediaKitNode::reset_inputs ()
 		std::fill (_ring[i].begin (), _ring[i].end (), 0.f);
 		_ins[i].anchored = false;
 		_ins[i].skew = 0;
+		_ins[i].late = 0;
 	}
 	_read = _frames - playback_latency () - _capture_latency;
-	_late_inputs = 0;
 }
 
 MediaKitNode::Out*
@@ -647,12 +649,16 @@ MediaKitNode::BufferReceived (BBuffer* buffer)
 	const int64_t position = in.anchor + in.written;
 	in.written += n;
 
-	/* Always late: the source needs longer than its buffers tell. Wait longer from now on. */
+	/* Always late: the source needs longer than its buffers tell. Wait longer from now on.
+	 * Counted for each input: Renku's multi_audio node can stamp one pair of a card's inputs
+	 * whole buffers earlier than the next, and those on time would hide the late ones. */
 	if (position >= _read) {
-		_late_inputs = 0;
-	} else if (++_late_inputs > 8) {
+		in.late = 0;
+	} else if (++in.late > 8) {
 		_capture_latency += _read - position + _period;
-		_late_inputs = 0;
+		for (std::vector<In>::iterator i = _ins.begin (); i != _ins.end (); ++i) {
+			i->late = 0; // the next cycle waits long enough for them too, or they count again
+		}
 	}
 	for (int c = 0; c < ch && id + c < _n_in; ++c) {
 		/* a multichannel source fills the ports from this one up that have none of their own */

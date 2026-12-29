@@ -112,6 +112,7 @@ private:
 		int64_t received; // with this many samples received (at its rate)
 		int64_t written;  // and written (at ours)
 		double  skew;     // correction for a source whose time stamps make no sense
+		int     late;     // buffers in a row that came too late to be used
 	};
 
 	media_format output_format (int channels) const;
@@ -136,7 +137,6 @@ private:
 	std::vector<std::vector<float> > _ring;   // per input port, received but not yet processed, by position
 	int64_t _read;                            // position the next cycle's input starts at
 	std::atomic<int64_t> _capture_latency;
-	int     _late_inputs;                     // buffers in a row that came too late
 	std::vector<float> _received;             // one buffer, as float
 	std::vector<float> _resampled;
 	std::vector<std::vector<float> > _inbuf;  // one period per input port

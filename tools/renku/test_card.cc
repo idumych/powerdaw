@@ -3,14 +3,15 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  *
  *   g++ -O2 -o test_card tools/renku/test_card.cc -lmedia -lbe
- *   test_card CHANNELS PER_CONNECTION SECONDS
+ *   test_card CHANNELS PER_CONNECTION SECONDS [LAG]
  *
  * It registers a node with CHANNELS inputs, PER_CONNECTION of them on each connection,
  * then each of them again by itself, as Renku's own driver node does, and as many outputs,
  * all on one connection, and makes it the system's audio input and output while it runs. Its output
  * channel n carries a tone of n * 200 Hz. Once something calls itself Ardour or PowerDAW,
  * it connects that node's "out 1-N" to its own input, and at the end
- * prints the tone and level each input channel received.
+ * prints the tone and level each input channel received. Every other connection, from the
+ * first, has time stamps LAG frames too early, as Renku's own node does by whole buffers.
  */
 #include <Application.h>
 #include <Buffer.h>
@@ -33,9 +34,9 @@ static const size_t kFrames = 1024;
 class TestCard : public BBufferConsumer, public BBufferProducer, public BMediaEventLooper
 {
 public:
-	TestCard (int channels, int per)
+	TestCard (int channels, int per, int lag)
 		: BMediaNode ("Test card"), BBufferConsumer (B_MEDIA_RAW_AUDIO), BBufferProducer (B_MEDIA_RAW_AUDIO)
-		, BMediaEventLooper (), _start (0), _frames (0), _heard (channels)
+		, BMediaEventLooper (), _start (0), _frames (0), _lag (lag), _heard (channels)
 	{
 		AddNodeKind (B_PHYSICAL_INPUT | B_PHYSICAL_OUTPUT);
 		const int buses = channels / per;
@@ -154,7 +155,7 @@ protected:
 				b->Header ()->type        = B_MEDIA_RAW_AUDIO;
 				b->Header ()->size_used   = _outs[i].format.u.raw_audio.buffer_size;
 				b->Header ()->time_source = TimeSource ()->ID ();
-				b->Header ()->start_time  = At (_frames);
+				b->Header ()->start_time  = At (_frames - (i % 2 == 0 ? _lag : 0));
 				if (SendBuffer (b, _outs[i].source, _outs[i].destination) != B_OK) {
 					b->Recycle ();
 				}
@@ -231,6 +232,7 @@ protected:
 private:
 	bigtime_t _start;
 	int64     _frames;
+	int       _lag;
 	std::vector<media_output>  _outs;
 	std::vector<int>           _first; // channel on each of them
 	media_input                _in;
@@ -242,13 +244,13 @@ int
 main (int argc, char** argv)
 {
 	if (argc < 4 || atoi (argv[2]) < 1 || atoi (argv[1]) < atoi (argv[2])) {
-		fprintf (stderr, "usage: test_card CHANNELS PER_CONNECTION SECONDS\n");
+		fprintf (stderr, "usage: test_card CHANNELS PER_CONNECTION SECONDS [LAG]\n");
 		return 1;
 	}
 	setvbuf (stdout, NULL, _IONBF, 0);
 	BApplication  app ("application/x-vnd.renku-test-card");
 	BMediaRoster* r    = BMediaRoster::Roster ();
-	TestCard*     card = new TestCard (atoi (argv[1]), atoi (argv[2]));
+	TestCard*     card = new TestCard (atoi (argv[1]), atoi (argv[2]), argc > 4 ? atoi (argv[4]) : 0);
 	r->RegisterNode (card);
 	media_node ts, old_in, old_out;
 	r->GetTimeSource (&ts);
