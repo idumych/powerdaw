@@ -100,7 +100,7 @@ void
 SetAutomated (ControlPtr c, double value)
 {
 	StartTouch (c);
-	c->set_value (value, PBD::Controllable::NoGroup);
+	c->set_value (value, PBD::Controllable::UseGroup);
 	StopTouch (c, &value);
 }
 

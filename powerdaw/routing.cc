@@ -6,8 +6,10 @@
 #include "routing.h"
 #include "app.h"
 #include "automation.h"
+#include "groups.h"
 #include "plugins.h"
 #include "undo.h"
+#include "vca.h"
 #include "windows.h"
 
 #include <Alert.h>
@@ -68,34 +70,6 @@ WithRoute (std::weak_ptr<Route> weak, RouteCall f)
 		}
 	});
 }
-
-/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
-class SessionWindow
-{
-public:
-	virtual ~SessionWindow () {}
-};
-
-/* ---- menus ---------------------------------------------------------------- */
-
-/* a menu item that calls f, on the window's or the menu's thread */
-class CallItem : public BMenuItem
-{
-public:
-	CallItem (const char* label, std::function<void ()> f) : BMenuItem (label, NULL), _f (f) {}
-
-protected:
-	status_t Invoke (BMessage*) override
-	{
-		if (IsEnabled ()) { // a pop-up menu invokes disabled items too
-			_f ();
-		}
-		return B_OK;
-	}
-
-private:
-	std::function<void ()> _f;
-};
 
 /* ---- connections ----------------------------------------------------------- */
 
@@ -613,8 +587,8 @@ Buttons (BWindow* window, const char* label, uint32 what)
 class RenameWindow : public BWindow, public SessionWindow
 {
 public:
-	RenameWindow (RoutePtr r)
-		: BWindow (BRect (0, 0, 320, 80), r->is_track () ? "Rename track" : "Rename bus", B_TITLED_WINDOW,
+	RenameWindow (std::shared_ptr<Stripable> r, const char* title)
+		: BWindow (BRect (0, 0, 320, 80), title, B_TITLED_WINDOW,
 		           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE)
 		, _route (r)
 	{
@@ -645,14 +619,27 @@ public:
 			return;
 		}
 		/* a name that's taken gets a number from the engine */
-		WithRoute (_route, [name] (RoutePtr r) { r->set_name (name); });
+		std::weak_ptr<Stripable> weak = _route;
+		RunInApp ([weak, name] {
+			std::shared_ptr<Stripable> r = weak.lock ();
+			if (r) {
+				r->set_name (name);
+				r->session ().set_dirty ();
+			}
+		});
 		Quit ();
 	}
 
 private:
-	std::weak_ptr<Route> _route;
-	BTextControl*        _name;
+	std::weak_ptr<Stripable> _route;
+	BTextControl*            _name;
 };
+
+void
+AskForName (std::shared_ptr<Stripable> r, const char* title)
+{
+	(new RenameWindow (r, title))->Show ();
+}
 
 /* Removed tracks and buses that the engine isn't done with yet: destroying them right
  * away crashes the audio thread, which reports new and dropped connections to them at the
@@ -757,6 +744,7 @@ CloseRoutingWindows ()
 		snooze (5000);
 	}
 	removed.clear ();
+	LetGoOfVcas ();
 }
 
 class RemoveAlert : public BAlert, public SessionWindow
@@ -865,7 +853,7 @@ AddRouteItem (BMenu* menu, const char* label, RoutePtr r, bool rename)
 	CallItem*            item = new CallItem (label, [weak, rename] {
 		RoutePtr r = weak.lock ();
 		if (r && rename) {
-			(new RenameWindow (r))->Show ();
+			AskForName (r, r->is_track () ? "Rename track" : "Rename bus");
 		} else if (r) {
 			(new RemoveAlert (r))->Ask ();
 		}
@@ -896,6 +884,8 @@ void
 AddRoutingItems (BMenu* track, ARDOUR::Session* session)
 {
 	track->AddItem (new CallItem ("Add bus…", [session] { (new AddBusWindow (session))->Show (); }));
+	track->AddItem (new CallItem ("Add VCA fader", AddVca));
+	track->AddItem (new CallItem ("Groups…", [] { ShowGroups (); }));
 	track->AddSeparatorItem ();
 	for (bool rename : { true, false }) {
 		track->AddItem (new FilledMenu<BMenu> (rename ? "Rename" : "Remove", [session, rename] (BMenu* menu) {

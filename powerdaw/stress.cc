@@ -17,11 +17,13 @@
 #include "app.h"
 #include "automation.h"
 #include "fades.h"
+#include "groups.h"
 #include "midi.h"
 #include "plugins.h"
 #include "routing.h"
 #include "tempo.h"
 #include "undo.h"
+#include "vca.h"
 #include "windows.h"
 
 #include <ListView.h>
@@ -55,9 +57,12 @@
 #include "ardour/plugin_insert.h"
 #include "ardour/region_factory.h"
 #include "ardour/route.h"
+#include "ardour/route_group.h"
 #include "ardour/session.h"
 #include "ardour/solo_isolate_control.h"
 #include "ardour/track.h"
+#include "ardour/vca.h"
+#include "ardour/vca_manager.h"
 
 using namespace ARDOUR;
 using Temporal::Beats;
@@ -378,6 +383,43 @@ SendTo ()
 }
 
 static void
+EditGroup ()
+{
+	RoutePtr r = Pick (Routes ());
+	if (!r) {
+		return;
+	}
+	std::vector<PBD::ID> groups (1, PBD::ID (0)); // none
+	for (auto const& g : TheSession ()->route_groups ()) {
+		groups.push_back (g->id ());
+	}
+	if (groups.size () < 3 || Chance (10)) {
+		AddGroup (r->id ());
+	} else {
+		PutIn (r->id (), Pick (groups));
+	}
+}
+
+static void
+EditVca ()
+{
+	const VCAList                      all = TheSession ()->vca_manager ().vcas ();
+	std::vector<std::shared_ptr<VCA> > vcas (all.begin (), all.end ());
+	std::shared_ptr<VCA> v = Pick (vcas);
+	if (!v || (Chance (10) && TheSession ()->vca_manager ().n_vcas () < 6)) {
+		TheSession ()->vca_manager ().create_vca (1, VCA::default_name_template ());
+	} else if (Chance (8)) {
+		RemoveVca (v);
+	} else if (Chance (30)) {
+		SetAutomated (v->gain_control (), Fraction ());
+	} else if (Chance (20)) {
+		SetAutomated (Chance (50) ? std::shared_ptr<AutomationControl> (v->mute_control ()) : v->solo_control (), Random (2));
+	} else if (RoutePtr r = Pick (Routes ())) {
+		AssignVcaStep (r, v, Chance (60));
+	}
+}
+
+static void
 AddPlugin ()
 {
 	RoutePtr                    r       = Pick (Routes ());
@@ -548,6 +590,8 @@ static std::vector<Change> changes = {
 	{ "rename route", 6, [] { if (RoutePtr r = Pick (Routes ())) r->set_name ((r->is_track () ? "T" : "B") + std::to_string (Random (30))); } },
 	{ "connect", 8, Connect },
 	{ "send", 10, SendTo },
+	{ "group", 8, EditGroup },
+	{ "VCA", 14, EditVca },
 	{ "add plugin", 10, AddPlugin },
 	{ "list: open plugin", 4, [] { TellPluginList ('Popn'); } },
 	{ "list: bypass plugin", 4, [] { TellPluginList ('Pbyp'); } },

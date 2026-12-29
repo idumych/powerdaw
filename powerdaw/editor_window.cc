@@ -135,7 +135,7 @@ static void
 SetControl (std::shared_ptr<PBD::Controllable> c, double value)
 {
 	if (c) {
-		RunInApp ([c, value] { c->set_value (value, PBD::Controllable::NoGroup); });
+		RunInApp ([c, value] { c->set_value (value, PBD::Controllable::UseGroup); });
 	}
 }
 

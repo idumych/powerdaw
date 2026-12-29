@@ -10,8 +10,9 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
-namespace ARDOUR { class Session; class Route; }
+namespace ARDOUR { class Session; class Route; class Stripable; }
 
 class BStringView;
 class BView;
@@ -39,6 +40,32 @@ private:
 	std::function<void (BMenu*)> _fill;
 };
 
+/* a menu item that calls f, on the window's or the menu's thread */
+class CallItem : public BMenuItem
+{
+public:
+	CallItem (const char* label, std::function<void ()> f) : BMenuItem (label, NULL), _f (f) {}
+
+protected:
+	status_t Invoke (BMessage*) override
+	{
+		if (IsEnabled ()) { // a pop-up menu invokes disabled items too
+			_f ();
+		}
+		return B_OK;
+	}
+
+private:
+	std::function<void ()> _f;
+};
+
+/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
+class SessionWindow
+{
+public:
+	virtual ~SessionWindow () {}
+};
+
 /* the mixer strip's Input and Output menus and its Sends… button; updates itself */
 BView* NewRoutingView (std::shared_ptr<ARDOUR::Route>);
 
@@ -50,6 +77,9 @@ void RouteMenu (BView*, BPoint where, std::shared_ptr<ARDOUR::Route>);
 
 /* Track ▸ Add bus…, Rename ▸ and Remove ▸ */
 void AddRoutingItems (BMenu* track_menu, ARDOUR::Session*);
+
+/* a window that asks for a new name; title: "Rename track" */
+void AskForName (std::shared_ptr<ARDOUR::Stripable>, const char* title);
 
 /* on the app thread: removes a track or bus, also while playing */
 void RemoveRoute (ARDOUR::Session&, std::weak_ptr<ARDOUR::Route>);

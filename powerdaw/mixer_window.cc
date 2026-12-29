@@ -4,8 +4,10 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "groups.h"
 #include "routing.h"
 #include "plugins.h"
+#include "vca.h"
 #include "windows.h"
 
 #include <Button.h>
@@ -134,6 +136,7 @@ public:
 			.SetInsets (B_USE_SMALL_SPACING)
 			.Add (_name)
 			.Add (NewRoutingView (route))
+			.Add (NewGroupsView (route))
 			.Add (_processors)
 			.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
@@ -258,6 +261,7 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 {
 	BGroupView* strips = new BGroupView (B_HORIZONTAL, 0);
 	_strips = strips->GroupLayout ();
+	_strips->AddView (NewVcaStrips (session)); // behind the others
 	_strips->AddItem (BSpaceLayoutItem::CreateGlue ());
 	/* no wider than its content by itself: it scrolls when the window is narrower */
 	BScrollView* scroll = new BScrollView ("strips", strips, 0, true, false, B_NO_BORDER);
@@ -307,7 +311,7 @@ MixerWindow::Rebuild ()
 		if (r->is_master ()) {
 			_master->AddView (s);
 		} else {
-			_strips->AddView (index, s); // before the glue
+			_strips->AddView (index, s); // before the VCA faders and the glue
 		}
 		_strip_views.push_back (s);
 		++index;
@@ -378,7 +382,7 @@ MixerWindow::MessageReceived (BMessage* msg)
 					break;
 			}
 			if (c) {
-				RunInApp ([c, value] { c->set_value (value, PBD::Controllable::NoGroup); });
+				RunInApp ([c, value] { c->set_value (value, PBD::Controllable::UseGroup); });
 			}
 			break;
 		}
