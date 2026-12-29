@@ -31,6 +31,7 @@ local function new_track (name)
 	local list = s:new_audio_track (1, 2, ARDOUR.RouteGroup (), 1, name, ARDOUR.PresentationInfo.max_order, ARDOUR.TrackMode.Normal, true)
 	lists[#lists + 1] = list
 	local t = list:front ()
+	sleep (0.3) -- the engine connects new tracks in a thread of its own
 	t:input ():disconnect_all ()
 	return t
 end
