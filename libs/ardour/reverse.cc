@@ -20,6 +20,8 @@
 
 #include <algorithm>
 
+#include "pbd/progress.h"
+
 #include "ardour/audioregion.h"
 #include "ardour/audiosource.h"
 #include "ardour/reverse.h"
@@ -42,7 +44,7 @@ Reverse::~Reverse ()
 }
 
 int
-Reverse::run (std::shared_ptr<Region> r, PBD::Progress*)
+Reverse::run (std::shared_ptr<Region> r, PBD::Progress* progress)
 {
 	SourceList nsrcs;
 	SourceList::iterator si;
@@ -111,6 +113,13 @@ Reverse::run (std::shared_ptr<Region> r, PBD::Progress*)
 		} else {
 			to_read = fpos - fstart;
 			fpos = fstart;
+		}
+
+		if (progress) {
+			progress->set_progress (1.f - (float) (fpos - fstart) / region->length_samples ());
+			if (progress->cancelled ()) {
+				goto out;
+			}
 		}
 	};
 
