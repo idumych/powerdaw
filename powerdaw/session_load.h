@@ -13,6 +13,11 @@ namespace ARDOUR { class Session; }
 /* once, when the engine is there: answers what it asks while it loads a session */
 void ConnectLoading ();
 
+/* Every two minutes the app gets kMsgAutosave. If there are changes, that keeps a copy of
+ * them beside the saved session, which is offered after a crash. */
+void StartAutosave ();
+void Autosave (ARDOUR::Session*);
+
 /* before a session is loaded from this folder */
 void BeforeLoading (std::string const& folder);
 

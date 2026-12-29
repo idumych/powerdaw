@@ -3,8 +3,11 @@
  * session is opened. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "session_load.h"
+#include "app.h"
+#include "import.h"
 
 #include <Alert.h>
+#include <MessageRunner.h>
 
 #include <set>
 #include <vector>
@@ -14,12 +17,14 @@
 #include "pbd/error.h"
 
 #include "ardour/directory_names.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/session.h"
 
 using namespace ARDOUR;
 
 typedef std::set<std::string> Names;
 
+static bool  sRecovered; // the unsaved changes from before a crash, since BeforeLoading ()
 static Names sMissing; // files, since BeforeLoading ()
 static Names sCopies;  // what was in the session's backup folder then
 
@@ -45,11 +50,38 @@ ConnectLoading ()
 		sMissing.insert (path);
 		return -1; // silence (or no notes) in its place, and go on
 	});
+	/* before the windows are there, on the app thread, as the engine waits for the answer */
+	Session::AskAboutPendingState.connect_same_thread (connections, [] {
+		BAlert* alert = new BAlert ("Recover session",
+		                            "PowerDAW ended without closing this session. Changes that were not saved, and what was being recorded, can be recovered.\n\n"
+		                            "Opening it as it was last saved gives them up. Recorded audio files stay in the session's folder.",
+		                            "Open as last saved", "Recover", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+		sRecovered = alert->Go () == 1;
+		return (int)sRecovered;
+	});
+}
+
+void
+StartAutosave ()
+{
+	if (Config->get_periodic_safety_backups ()) {
+		BMessage save (kMsgAutosave);
+		new BMessageRunner (be_app_messenger, &save, std::max<bigtime_t> (Config->get_periodic_safety_backup_interval (), 1) * 1000000);
+	}
+}
+
+void
+Autosave (Session* session)
+{
+	if (!session->exporting () && !Importing ()) {
+		session->maybe_write_autosave (); // not while it records: the engine keeps a log then
+	}
 }
 
 void
 BeforeLoading (std::string const& folder)
 {
+	sRecovered = false;
 	sMissing.clear ();
 	sCopies = Copies (folder);
 }
@@ -76,6 +108,9 @@ List (const char* title, Names const& names)
 void
 AfterLoading (Session* session, std::string const& version)
 {
+	if (sRecovered) {
+		session->set_dirty (); // the engine has it as saved, and removes the copy when it closes
+	}
 	std::vector<std::string> parts;
 	if (!sMissing.empty ()) {
 		parts.push_back (List (sMissing.size () == 1 ? "This file is missing, so its regions are silent:" : "These files are missing, so their regions are silent:", sMissing)

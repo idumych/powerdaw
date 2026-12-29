@@ -39,6 +39,7 @@ enum {
 	kMsgShowImport     = 'Wimp',
 	kMsgImportRefs     = 'Rimp', // "refs": audio and MIDI files for new tracks at the playhead
 	kMsgSaveMidi       = 'Nmid', // "directory", "name": of the MIDI file to write
+	kMsgAutosave       = 'Nasv',
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed

@@ -25,3 +25,5 @@ void ImportRefs (ARDOUR::Session*, BMessage const* refs, std::shared_ptr<ARDOUR:
 
 /* before the session closes: false while an import runs */
 bool CloseImport ();
+
+bool Importing ();

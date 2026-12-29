@@ -300,7 +300,6 @@ SaveAs (Session* session, BMessage const* msg)
 		return;
 	}
 	StopTransport (session);
-	session->remove_pending_capture_state (); // the old session is as it was last saved, not crashed
 
 	Progress      progress;
 	SaveAsWindow* window = new SaveAsWindow (progress);
@@ -334,7 +333,6 @@ SaveAs (Session* session, BMessage const* msg)
 		App::Get ()->SessionMoved (to.final_session_folder_name);
 		return;
 	}
-	session->maybe_write_autosave ();
 	if (!progress.cancel) {
 		ShowAlert ("The session could not be saved as \"" + to.new_name + "\".\n\n" + to.failure_message
 		           + "\n\nThe session you have open is unchanged.");

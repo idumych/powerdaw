@@ -361,6 +361,12 @@ ShowImport ()
 }
 
 bool
+Importing ()
+{
+	return (bool)sImport;
+}
+
+bool
 CloseImport ()
 {
 	if (sImport) {

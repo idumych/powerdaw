@@ -284,6 +284,7 @@ App::ReadyToRun ()
 
 	AudioEngine::create ();
 	ConnectLoading ();
+	StartAutosave ();
 	/* peak files (waveforms) are only written when the front end asks, as the GTK one does */
 	AudioFileSource::set_build_peakfiles (true);
 	AudioFileSource::set_build_missing_peakfiles (true);
@@ -726,6 +727,12 @@ App::MessageReceived (BMessage* msg)
 		case kMsgImportRefs:
 			if (_session) {
 				ImportRefs (_session, msg, NULL, _session->audible_sample ());
+			}
+			break;
+
+		case kMsgAutosave:
+			if (_session) {
+				Autosave (_session);
 			}
 			break;
 

@@ -680,6 +680,68 @@ Session::maybe_write_autosave()
 	}
 }
 
+/* Saving pending state writes edited MIDI into the files that the last properly saved
+ * state uses. Before it does, each file is kept beside it under this suffix: until the
+ * next real save, or until the pending state is given up and they go back.
+ */
+static const char* const saved_midi_suffix = X_(".saved");
+
+static bool
+has_suffix (const string& str, void* suffix)
+{
+	const string s ((const char*) suffix);
+	return str.length() > s.length() && str.compare (str.length() - s.length(), string::npos, s) == 0;
+}
+
+static vector<string>
+saved_midi_files (const string& session_folder)
+{
+	vector<string> files;
+	find_files_matching_filter (files, Glib::build_filename (session_folder, interchange_dir_name), has_suffix, (void*) saved_midi_suffix, true, true, true);
+	return files;
+}
+
+static bool
+keep_saved_midi_file (const string& path)
+{
+	const string kept = path + saved_midi_suffix;
+	const string tmp  = kept + temp_suffix;
+
+	if (Glib::file_test (kept, Glib::FILE_TEST_EXISTS)) {
+		return true; // since the last real save
+	}
+	if (!copy_file (path, tmp) || ::g_rename (tmp.c_str(), kept.c_str()) != 0) {
+		::g_unlink (tmp.c_str());
+		return false;
+	}
+	return true;
+}
+
+static void
+drop_saved_midi_files (const string& session_folder)
+{
+	for (auto const& f : saved_midi_files (session_folder)) {
+		::g_unlink (f.c_str());
+	}
+}
+
+/** Put them back, unless there still is pending state that goes with the new ones */
+static void
+restore_saved_midi_files (const string& session_folder)
+{
+	vector<string> pending;
+	find_files_matching_filter (pending, session_folder, has_suffix, (void*) pending_suffix, true, true, false);
+	if (!pending.empty()) {
+		return;
+	}
+	for (auto const& f : saved_midi_files (session_folder)) {
+		const string path = f.substr (0, f.length() - strlen (saved_midi_suffix));
+		if (::g_rename (f.c_str(), path.c_str()) != 0) {
+			error << string_compose (_("could not put back the MIDI file %1 (%2)"), path, g_strerror (errno)) << endmsg;
+		}
+	}
+}
+
 void
 Session::remove_pending_capture_state ()
 {
@@ -688,6 +750,7 @@ Session::remove_pending_capture_state ()
 	pending_state_file_path = Glib::build_filename (pending_state_file_path, legalize_for_path (_current_snapshot_name + pending_suffix));
 
 	if (!Glib::file_test (pending_state_file_path, Glib::FILE_TEST_EXISTS)) {
+		restore_saved_midi_files (_session_dir->root_path()); // from a pending save that didn't finish
 		return;
 	}
 
@@ -701,6 +764,7 @@ Session::remove_pending_capture_state ()
 	}
 #endif
 
+	restore_saved_midi_files (_session_dir->root_path());
 	remove_pending_record_log ();
 }
 
@@ -867,6 +931,15 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 	/* tell sources we're saving first, in case they write out to a new file
 	 * which should be saved with the state rather than the old one */
 	for (SourceMap::const_iterator i = sources.begin(); i != sources.end(); ++i) {
+		if (ssd == SavePending) {
+			std::shared_ptr<SMFSource> smf = std::dynamic_pointer_cast<SMFSource> (i->second);
+			/* not only for edited ones: session_saved() rewrites them all */
+			if (smf && smf->writable() && !smf->length().is_zero() && Glib::file_test (smf->path(), Glib::FILE_TEST_EXISTS)
+			    && !keep_saved_midi_file (smf->path())) {
+				error << string_compose (_("Could not keep the MIDI file %1; pending state not saved."), smf->path()) << endmsg;
+				return -1;
+			}
+		}
 		try {
 			i->second->session_saved();
 		} catch (Evoral::SMF::FileError& e) {
@@ -999,6 +1072,7 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 #endif
 
 	if (ssd == SaveSnapshot || ssd == SaveSnapshotAndSwitch) {
+		drop_saved_midi_files (_session_dir->root_path());
 		remove_pending_capture_state ();
 	}
 
@@ -1244,6 +1318,8 @@ Session::load_state (string snapshot_name, bool from_template)
 		} else {
 			remove_pending_capture_state ();
 		}
+	} else {
+		restore_saved_midi_files (_session_dir->root_path()); // from a pending save that didn't finish
 	}
 
 	if (!state_was_pending) {
@@ -5926,6 +6002,10 @@ Session::save_as (SaveAs& saveas)
 		session_dirs = old_session_dirs;
 		for (auto const& i : old_source_paths) {
 			set_source_path (i.first, i.second);
+			std::shared_ptr<SMFSource> smf = std::dynamic_pointer_cast<SMFSource> (i.first);
+			if (smf && smf->model()) {
+				smf->model()->set_edited (true); // its edits may be in the new session's file only
+			}
 		}
 		_path = old_path;
 		_name = old_name;
@@ -6022,7 +6102,7 @@ Session::save_as (SaveAs& saveas)
 					 * creating an empty new session
 					 */
 
-					if (saveas.include_media) {
+					if (saveas.include_media && !has_suffix (from, (void*) saved_midi_suffix)) {
 
 						string to = make_new_media_path (*i, to_dir, new_folder);
 
@@ -6300,7 +6380,15 @@ Session::save_as (SaveAs& saveas)
 				unset_dirty ();
 			}
 
-			save_state_full ("", saveas.include_media ? SaveSnapshot : SaveAsSession);
+			if (save_state_full ("", saveas.include_media ? SaveSnapshot : SaveAsSession) != 0) {
+				throw Glib::FileError (Glib::FileError::NO_SPACE_LEFT, "the session file could not be written");
+			}
+
+			/* the old session stays as it was last saved: its pending state went into the new one */
+			for (auto const& suffix : { pending_suffix, recordlog_suffix }) {
+				::g_unlink (Glib::build_filename (old_sd, legalize_for_path (old_snapshot + suffix)).c_str());
+			}
+			restore_saved_midi_files (old_sd);
 		}
 
 	} catch (Glib::FileError& e) {
