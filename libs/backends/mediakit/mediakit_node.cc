@@ -25,6 +25,7 @@
 using namespace ARDOUR;
 
 static const int32 n_group_buffers = 4;
+static const bigtime_t max_behind = 500000; // how late the engine may be before it skips what it missed
 static const double max_jitter = 0.005; // seconds a stream's time stamps may wander before it counts as a new one
 
 /* the resampler for a source at that rate; NULL if there is none for the ratio */
@@ -275,9 +276,12 @@ MediaKitNode::HandleEvent (const media_timed_event* event, bigtime_t lateness, b
 		run_cycle (event->event_time);
 		if (_running) {
 			_frames += _period;
-			if (_freewheel) {
-				const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
-				_start_time += std::max ((bigtime_t) 0, behind);
+			/* What comes late isn't heard, and an engine that's busy can take long to catch
+			 * up, or never do: go on from now then. Not at once: catching up loses nothing of
+			 * a recording, and this does. */
+			const bigtime_t behind = TimeSource ()->Now () + EventLatency () - (_start_time + (bigtime_t) (1e6 * _frames / _rate));
+			if (behind > (_freewheel ? 0 : max_behind)) {
+				_start_time += behind;
 			}
 			media_timed_event next (_start_time + (bigtime_t) (1e6 * _frames / _rate), BTimedEventQueue::B_HANDLE_BUFFER);
 			EventQueue ()->AddEvent (next);
