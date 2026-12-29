@@ -6,21 +6,23 @@
 
 #include <Messenger.h>
 
-#include <memory>
+#include "selection.h"
 
-#include "ardour/types.h"
+/* All on the app thread (use RunInApp). A copy of a MIDI region has notes of its own.
+ * Several regions keep their distances and their tracks. */
 
-namespace ARDOUR { class Region; class Session; class Track; }
+void CutRegions (ARDOUR::Session*, RegionSelection const&);
+void CopyRegions (RegionSelection const&);
 
-/* All on the app thread (use RunInApp). A copy of a MIDI region has notes of its own. */
+/* Pastes with the first region at a position. Regions that were all on one track go onto
+ * `to`, if that is of their type; else each goes to the track it came from.
+ * These two tell `done` with a message `what` that has the new regions' "id"s. */
+void PasteRegions (ARDOUR::Session*, std::shared_ptr<ARDOUR::Track> to, ARDOUR::samplepos_t at, BMessenger done, uint32 what);
+/* right after the end of the last one */
+void DuplicateRegions (ARDOUR::Session*, RegionSelection const&, BMessenger done, uint32 what);
 
-void CutRegion (ARDOUR::Session*, std::shared_ptr<ARDOUR::Track>, std::shared_ptr<ARDOUR::Region>);
-void CopyRegion (std::shared_ptr<ARDOUR::Track>, std::shared_ptr<ARDOUR::Region>);
-
-/* Pastes onto `to`, or onto the track it came from if `to` is of the other type or NULL.
- * These two tell `done` with a message `what` that has the new region's "id". */
-void PasteRegion (ARDOUR::Session*, std::shared_ptr<ARDOUR::Track> to, ARDOUR::samplepos_t at, BMessenger done, uint32 what);
-void DuplicateRegion (ARDOUR::Session*, std::shared_ptr<ARDOUR::Track>, std::shared_ptr<ARDOUR::Region>, BMessenger done, uint32 what);
+/* a copy that can go onto a playlist; one of a MIDI region gets notes of its own if own_notes */
+std::shared_ptr<ARDOUR::Region> CopyOf (std::shared_ptr<ARDOUR::Region> const&, bool own_notes = true);
 
 /* before the session goes */
 void ClearClipboard ();

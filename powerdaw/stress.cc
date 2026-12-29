@@ -30,6 +30,8 @@
 #include "sidechain.h"
 #include "session_load.h"
 #include "session_save.h"
+#include "region_fx.h"
+#include "selection.h"
 #include "tempo.h"
 #include "undo.h"
 #include "vca.h"
@@ -219,6 +221,21 @@ PickRegion (TrackPtr& track, std::shared_ptr<Region>& region, bool midi = false)
 	std::shared_ptr<RegionList> all = track->playlist ()->region_list ();
 	region = Pick (std::vector<std::shared_ptr<Region>> (all->begin (), all->end ()));
 	return region != NULL;
+}
+
+/* one to four regions, on any tracks */
+static RegionSelection
+PickRegions (bool midi = false)
+{
+	RegionSelection out;
+	for (int i = 1 + Random (4); i > 0; --i) {
+		TrackPtr                track;
+		std::shared_ptr<Region> region;
+		if (PickRegion (track, region, midi) && !IsIn (out, region)) {
+			out.push_back ({ track, region });
+		}
+	}
+	return out;
 }
 
 static std::shared_ptr<PluginInsert>
@@ -515,6 +532,23 @@ EditRegion ()
 	});
 }
 
+/* several regions by the same time, sometimes to other tracks */
+static void
+MoveSome ()
+{
+	RegionSelection       regions = PickRegions ();
+	std::vector<TrackPtr> to;
+	for (auto const& r : regions) {
+		to.push_back (Chance (60) ? r.track : std::dynamic_pointer_cast<Track> (Pick (Routes ([&r] (RoutePtr t) {
+			return t->is_track () && IsMidi (t) == IsMidi (r.track);
+		}))));
+	}
+	if (!regions.empty ()) {
+		MoveRegions (TheSession (), regions, to, std::max<samplepos_t> (-FirstPosition (regions), (Fraction () - .5) * 4 * TheSession ()->nominal_sample_rate ()),
+		             BMessenger (Window<EditorWindow> ()), 'Esel');
+	}
+}
+
 static void
 EditFade ()
 {
@@ -694,6 +728,25 @@ static std::vector<Change> changes = {
 	{ "cut or copy", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor (Chance (50) ? 'Ecut' : 'Ecop', r); } },
 	{ "paste", 6, [] { TellEditor ('Epst'); } },
 	{ "duplicate", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edup', r); } },
+	{ "all regions", 5, [] {
+		const uint32 what[] = { 'Ecut', 'Ecop', 'Edup', 'Espl', 'Rmut', 'Rmut' };
+		if (Chance (40)) { // doubling all of them again and again would never end
+			TellEditor ('Esal');
+			TellEditor (what[Random (6)]);
+			TellEditor ('Eund');
+		} else {
+			MuteRegions (TheSession (), PickRegions (), Chance (30));
+		}
+	} },
+	{ "move regions", 6, MoveSome },
+	{ "region gain", 4, [] { SetRegionGain (TheSession (), PickRegions (), Random (30) - 20); } },
+	{ "normalize", 3, [] { NormalizeRegions (TheSession (), PickRegions (), -Random (12)); } },
+	{ "reverse", 3, [] { ReverseRegions (TheSession (), PickRegions (), BMessenger (Window<EditorWindow> ()), 'Esel'); } },
+	{ "stretch and pitch", 3, [] {
+		StretchRegions (TheSession (), PickRegions (), 50 + Random (150), 100, Random (13) - 6, BMessenger (Window<EditorWindow> ()), 'Esel');
+	} },
+	{ "transpose", 3, [] { TransposeRegions (TheSession (), PickRegions (true), Random (25) - 12); } },
+	{ "quantize", 3, [] { QuantizeRegions (TheSession (), PickRegions (true), Pick (std::vector<int> { 1920, 960, 640, 480, 240 })); } },
 	{ "tempo", 3, [] { SetTempo (TheSession (), 0, 60 + Random (120), 2 + Random (6), Chance (30) ? 8 : 4); } },
 	{ "tempo change", 4, [] {
 		std::vector<TempoChange> there = TempoChanges ();
