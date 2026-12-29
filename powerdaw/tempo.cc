@@ -146,7 +146,7 @@ SetTempoChange (Session* session, Beats at, double bpm, int beats, int note)
 		}
 	}
 	ChangeMap (session, "tempo change", [&] (TempoMap& map) {
-		if (!SameMeter (map.metric_at (at).meter (), beats, note)) {
+		if (!SameMeter (map.metric_at (at).meter (), beats, note) && BarAt (at).from == at) {
 			map.set_meter (Meter (beats, note), timepos_t (at));
 		}
 		TempoPoint& tempo = const_cast<TempoPoint&> (map.metric_at (at).tempo ());

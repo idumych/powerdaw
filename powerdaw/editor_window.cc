@@ -705,11 +705,8 @@ public:
 		std::shared_ptr<Track>  track;
 		int32                   clicks = 1;
 		Window ()->CurrentMessage ()->FindInt32 ("clicks", &clicks);
-		if (where.y < kRulerHeight) {
-			ClearSelection ();
-		}
 		if (_ruler.MouseDown (this, where, Scale (), clicks)) {
-			return;
+			return; // the selected region stays, to split it there
 		}
 		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
 			_row = RowAt (where.y);
