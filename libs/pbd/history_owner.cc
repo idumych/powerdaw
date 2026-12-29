@@ -1,16 +1,23 @@
 #include <string>
 #include <vector>
 
+#include <pthread.h>
+
 #include "pbd/command.h"
 #include "pbd/compose.h"
 #include "pbd/debug.h"
 #include "pbd/error.h"
 #include "pbd/history_owner.h"
+#include "pbd/mutex.h"
 #include "pbd/stateful_diff_command.h"
 #include "pbd/undo.h"
 
 using namespace std;
 using namespace PBD;
+
+/* for the start and the end of transactions, and who started the latest */
+static PBD::Mutex transaction_lock;
+static pthread_t  transaction_thread;
 
 HistoryOwner::HistoryOwner (std::string const & str)
 	: _name (str)
@@ -67,34 +74,36 @@ HistoryOwner::begin_reversible_command (const string& name)
 void
 HistoryOwner::begin_reversible_command (GQuark q)
 {
-	if (_current_trans) {
+	/* Another thread's command can be underway: the butler's, which makes regions of what
+	 * was just recorded. Wait for that rather than abort both. */
+	for (int i = 0; i < 2000; ++i) {
+		{
+			PBD::Mutex::Lock lm (transaction_lock);
+			if (!_current_trans) {
+				DEBUG_TRACE (DEBUG::UndoHistory, string_compose ("%2 Begin Reversible Command, new transaction: %1\n", g_quark_to_string (q), _name));
+
+				/* start a new transaction */
+				assert (_current_trans_quarks.empty ());
+				_current_trans = new UndoTransaction();
+				_current_trans->set_name (g_quark_to_string (q));
+				_current_trans_quarks.push_front (q);
+				transaction_thread = pthread_self ();
+				return;
+			}
+			if (pthread_equal (transaction_thread, pthread_self ())) {
+				break;
+			}
+		}
+		g_usleep (1000);
+	}
+
 #ifndef NDEBUG
-		cerr << "An UNDO transaction was started while a prior command was underway. Aborting command (" << g_quark_to_string (q) << ") and prior (" << _current_trans->name() << ")" << "\n";
+	cerr << "An UNDO transaction was started while a prior command was underway. Aborting command (" << g_quark_to_string (q) << ") and prior (" << _current_trans->name() << ")" << "\n";
 #else
-		PBD::warning << "An UNDO transaction was started while a prior command was underway. Aborting command (" << g_quark_to_string (q) << ") and prior (" << _current_trans->name() << ")" << endmsg;
+	PBD::warning << "An UNDO transaction was started while a prior command was underway. Aborting command (" << g_quark_to_string (q) << ") and prior (" << _current_trans->name() << ")" << endmsg;
 #endif
-		abort_reversible_command();
-		assert (false);
-		return;
-	}
-
-	/* If nested begin/commit pairs are used, we create just one UndoTransaction
-	   to hold all the commands that are committed.  This keeps the order of
-	   commands correct in the history.
-	*/
-
-	if (_current_trans == 0) {
-		DEBUG_TRACE (DEBUG::UndoHistory, string_compose ("%2 Begin Reversible Command, new transaction: %1\n", g_quark_to_string (q), _name));
-
-		/* start a new transaction */
-		assert (_current_trans_quarks.empty ());
-		_current_trans = new UndoTransaction();
-		_current_trans->set_name (g_quark_to_string (q));
-	} else {
-		DEBUG_TRACE (DEBUG::UndoHistory, string_compose ("%2 Begin Reversible Command, current transaction: %1\n", _current_trans->name (), _name));
-	}
-
-	_current_trans_quarks.push_front (q);
+	abort_reversible_command();
+	assert (false);
 }
 
 void
@@ -106,8 +115,9 @@ HistoryOwner::abort_reversible_command ()
 	DEBUG_TRACE (DEBUG::UndoHistory, string_compose ("%2 Abort Reversible Command: %1\n", _current_trans->name (), _name));
 	_current_trans->clear();
 	delete _current_trans;
-	_current_trans = nullptr;
 	_current_trans_quarks.clear();
+	PBD::Mutex::Lock lm (transaction_lock);
+	_current_trans = nullptr;
 }
 
 bool
@@ -159,6 +169,7 @@ HistoryOwner::commit_reversible_command (Command *cmd)
 		                    "added to current transaction: %1\n",
 		                    _current_trans->name (), _name));
 		delete _current_trans;
+		PBD::Mutex::Lock lm (transaction_lock);
 		_current_trans = nullptr;
 		return;
 	}
@@ -169,6 +180,7 @@ HistoryOwner::commit_reversible_command (Command *cmd)
 	             string_compose ("%2 Commit Reversible Command, add to history %1\n",
 	                             _current_trans->name (), _name));
 	_history.add (_current_trans);
+	PBD::Mutex::Lock lm (transaction_lock);
 	_current_trans = nullptr;
 }
 
