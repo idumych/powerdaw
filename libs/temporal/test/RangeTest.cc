@@ -252,6 +252,7 @@ RangeTest::coverageTest ()
 
 	// zero-length range a
 	CPPUNIT_ASSERT_EQUAL (coverage(3, 4, 2, 5), OverlapExternal); // XXX fails
+	CPPUNIT_ASSERT_EQUAL (coverage(3, 4, 1, 4), OverlapExternal);
 	CPPUNIT_ASSERT_EQUAL (coverage(3, 4, 1, 3), OverlapNone);
 	CPPUNIT_ASSERT_EQUAL (coverage(3, 4, 3, 4), OverlapExternal); // XXX fails
 	CPPUNIT_ASSERT_EQUAL (coverage(3, 4, 8, 10), OverlapNone);

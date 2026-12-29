@@ -83,7 +83,7 @@ template<typename T>
 		if (eb < sa) {
 			return OverlapNone;
 		} else if (eb == sa) {
-			return OverlapStart;
+			return ea == sa ? OverlapExternal : OverlapStart; // all of A, if that is a single point
 		} else { // eb > sa
 			if (eb < ea) {
 				return OverlapStart;
