@@ -307,6 +307,14 @@ VcaLabel (RoutePtr route)
 
 /* ---- strips --------------------------------------------------------------------- */
 
+/* its strip handles the clicks */
+class StripLabel : public BStringView
+{
+public:
+	StripLabel (const char* name) : BStringView (name, "") {}
+	void MouseDown (BPoint where) override { Parent ()->MouseDown (ConvertToParent (where)); }
+};
+
 class VcaStrip : public BView
 {
 public:
@@ -315,12 +323,12 @@ public:
 		, _vca (v)
 	{
 		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
-		_name = new BStringView ("name", "");
+		_name = new StripLabel ("name");
 		_name->SetFont (be_bold_font);
 		_name->SetAlignment (B_ALIGN_CENTER);
 		_name->SetTruncation (B_TRUNCATE_END);
 		_name->SetExplicitMaxSize (BSize (110, B_SIZE_UNSET));
-		_tracks = new BStringView ("tracks", "");
+		_tracks = new StripLabel ("tracks");
 		_tracks->SetAlignment (B_ALIGN_CENTER);
 
 		_gain = new TouchSlider ("fader", NULL, new BMessage (kMsgVcaGain), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
