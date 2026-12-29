@@ -14,6 +14,7 @@ namespace ARDOUR { class Session; class Route; }
 
 class BButton;
 class BListView;
+class BMenu;
 class BMenuField;
 class BMenuItem;
 class BMessageRunner;
@@ -97,6 +98,7 @@ public:
 	~EditorWindow ();
 	void MessageReceived (BMessage*) override;
 	void DispatchMessage (BMessage*, BHandler*) override;
+	void MenusBeginning () override;
 	bool QuitRequested () override;
 
 private:
@@ -112,6 +114,7 @@ private:
 	BButton*         _metronome;
 	BButton*         _tempo;
 	BMenuItem*       _metronome_item;
+	BMenu*           _region_menu;
 	BStringView*     _clock;
 	BGroupLayout*    _headers;
 	TimelineView*    _timeline;

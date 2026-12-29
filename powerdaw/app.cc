@@ -8,6 +8,7 @@
 #include "routing.h"
 #include "midi.h"
 #include "plugins.h"
+#include "region_fx.h"
 #include "export_window.h"
 #include "windows.h"
 
@@ -501,7 +502,7 @@ App::CloseSession (bool ask)
 	if (!_session) {
 		return true;
 	}
-	if (!CloseExport () || !CloseImport ()) {
+	if (!CloseExport () || !CloseImport () || !CloseRegionFx ()) {
 		return false;
 	}
 	StopTransport (_session); // before the question: a take it ends has to be saved too

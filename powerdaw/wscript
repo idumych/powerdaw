@@ -16,7 +16,9 @@ sources = [
         'midi.cc',
         'export_window.cc',
         'mixer_window.cc',
+        'region_fx.cc',
         'routing.cc',
+        'selection.cc',
         'tempo.cc',
         'undo.cc',
         'piano_roll.cc',
@@ -52,7 +54,7 @@ def build(bld):
     obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
     if bld.is_defined('HAVE_USB'):
         obj.uselib  += ' USB'
-    obj.lib          = ['columnlistview'] # static, so after the objects
+    obj.lib          = ['columnlistview', 'fftw3_threads'] # the first is static, so after the objects
     # find libardour & co next to the binary, so Tracker and Deskbar can start it
     obj.linkflags    = [ '-lbe', '-ltracker', '-ltranslation', '-Wl,-rpath,$ORIGIN' ]
     obj.install_path = os.path.join(bld.env['LIBDIR'])
