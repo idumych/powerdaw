@@ -189,6 +189,7 @@ public:
 private:
 	bool freewheel_cycles (float* const* out, size_t n, int64_t t0);
 	void port_changes ();
+	void notify_loop ();
 	void count_channels ();
 	int  register_system_ports ();
 	BackendPort* port_factory (std::string const& name, ARDOUR::DataType type, ARDOUR::PortFlags);
@@ -236,6 +237,13 @@ private:
 		ThreadData (MediaKitBackend* e, std::function<void ()> fp) : engine (e), f (fp) {}
 	};
 	static void* process_thread (void*);
+
+	/* tells the engine about new ports and connections: sorting the tracks anew can take
+	 * longer than a period */
+	pthread_t         _notify_thread;
+	sem_id            _notify; // -1 before the first start; deleted, the thread ends
+	std::atomic<bool> _latency_due;
+	bool              _playback_latency_due; // in the node's thread
 };
 
 } // namespace ARDOUR

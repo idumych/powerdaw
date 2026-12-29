@@ -26,9 +26,13 @@
 
 #include "pbd/compose.h"
 #include "pbd/error.h"
+#include "pbd/event_loop.h"
 #include "pbd/pthread_utils.h"
 
 #include "ardour/port_manager.h"
+#include "ardour/session_event.h"
+
+#include "temporal/tempo.h"
 
 #include "pbd/i18n.h"
 
@@ -74,6 +78,9 @@ MediaKitBackend::MediaKitBackend (AudioEngine& e, AudioBackendInfo& info)
 	, _midi (NULL)
 	, _node (NULL)
 	, _node_thread (-1)
+	, _notify (-1)
+	, _latency_due (false)
+	, _playback_latency_due (false)
 {
 	_instance_name = s_instance_name;
 }
@@ -81,6 +88,10 @@ MediaKitBackend::MediaKitBackend (AudioEngine& e, AudioBackendInfo& info)
 MediaKitBackend::~MediaKitBackend ()
 {
 	stop ();
+	if (_notify >= 0) {
+		delete_sem (_notify);
+		pthread_join (_notify_thread, NULL);
+	}
 }
 
 std::string
@@ -315,6 +326,16 @@ MediaKitBackend::_start (bool)
 	connect_to_system ();
 	/* to the system log, for powerdaw-diagnose: started from Tracker, stderr goes nowhere */
 	syslog (LOG_INFO, "PowerDAW audio: started node %d at %.0f Hz, %zu frames, %d in, %d out, %zu links to the system", (int) _media_node.node, _samplerate, _samples_per_period, _n_in, _n_out, _links.size ());
+
+	if (_notify < 0) {
+		_notify = create_sem (0, "mediakit notify");
+		if (pthread_create (&_notify_thread, NULL, [] (void* self) -> void* { static_cast<MediaKitBackend*> (self)->notify_loop (); return NULL; }, this) != 0) {
+			delete_sem (_notify);
+			_notify = -1;
+			stop ();
+			return ProcessThreadStartError;
+		}
+	}
 
 	_cycle_started = false;
 	_processed_samples = 0;
@@ -725,28 +746,50 @@ MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
 	return true;
 }
 
+void
+MediaKitBackend::notify_loop ()
+{
+	pthread_set_name ("mediakit notify");
+	SessionEvent::create_per_thread_pool ("mediakit notify", 512);
+	PBD::notify_event_loops_about_thread_creation (pthread_self (), "mediakit notify", 4096);
+
+	while (acquire_sem (_notify) == B_OK) {
+		if (!_running) {
+			continue;
+		}
+		Temporal::TempoMap::fetch ();
+		int canderef (1);
+		if (_port_change_flag.compare_exchange_strong (canderef, 0)) {
+			manager.registration_callback ();
+			_latency_due = true;
+		}
+		std::vector<PortConnectData*> queue;
+		pthread_mutex_lock (&_port_callback_mutex);
+		queue.swap (_port_connection_queue);
+		pthread_mutex_unlock (&_port_callback_mutex);
+		if (!queue.empty ()) {
+			for (PortConnectData* c : queue) {
+				manager.connect_callback (c->a, c->b, c->c);
+				delete c;
+			}
+			manager.graph_order_callback ();
+			_latency_due = true;
+		}
+	}
+}
+
 /* in the node's thread, after a cycle */
 void
 MediaKitBackend::port_changes ()
 {
-	bool connections_changed = false;
-	bool ports_changed = false;
+	bool changed = _port_change_flag.load ();
 	if (!pthread_mutex_trylock (&_port_callback_mutex)) {
-		int canderef (1);
-		if (_port_change_flag.compare_exchange_strong (canderef, 0)) {
-			ports_changed = true;
-		}
-		if (!_port_connection_queue.empty ()) {
-			connections_changed = true;
-		}
-		process_connection_queue_locked (manager);
+		changed = changed || !_port_connection_queue.empty ();
 		pthread_mutex_unlock (&_port_callback_mutex);
 	}
-	if (ports_changed) {
-		manager.registration_callback ();
-	}
-	if (connections_changed) {
-		manager.graph_order_callback ();
+	int32 waiting = 0;
+	if (changed && get_sem_count (_notify, &waiting) == B_OK && waiting <= 0) {
+		release_sem_etc (_notify, 1, B_DO_NOT_RESCHEDULE);
 	}
 	/* the node's own latencies change when something is connected to it, in Cortex too */
 	const int64_t latency[2] = { _node->playback_latency (), _node->capture_latency () };
@@ -755,9 +798,13 @@ MediaKitBackend::port_changes ()
 		_reported_latency[0] = latency[0];
 		_reported_latency[1] = latency[1];
 	}
-	if (connections_changed || ports_changed || latency_changed) {
+	/* one direction in each cycle: with many tracks both can take too long for one */
+	if (_latency_due.exchange (false) || latency_changed) {
 		update_system_port_latencies ();
+		_playback_latency_due = true;
 		engine.latency_callback (false);
+	} else if (_playback_latency_due) {
+		_playback_latency_due = false;
 		engine.latency_callback (true);
 	}
 }

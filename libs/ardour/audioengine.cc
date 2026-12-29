@@ -253,6 +253,19 @@ AudioEngine::process_callback (pframes_t nframes)
 		next_processed_samples = _processed_samples + nframes;
 	}
 
+#ifdef __HAIKU__
+	/* A change to tracks, connections or plugins holds the lock, mostly for less than a
+	 * cycle. The Media Kit backend has a period to spare, so wait for up to half of it
+	 * instead of playing silence. An export has all the time it needs.
+	 */
+	if (!tm.locked()) {
+		const PBD::microseconds_t until = PBD::get_microseconds () + (_freewheeling ? 1000000 : 500000LL * nframes / sample_rate ());
+		while (!tm.try_acquire () && PBD::get_microseconds () < until) {
+			Glib::usleep (200);
+		}
+	}
+#endif
+
 	if (!tm.locked()) {
 		/* return having done nothing */
 		if (_session) {

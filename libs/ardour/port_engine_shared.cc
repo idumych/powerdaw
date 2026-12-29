@@ -18,6 +18,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <mutex>
 #include <regex>
 
 #include "glibmm/threads.h"
@@ -30,6 +31,11 @@
 #include "pbd/i18n.h"
 
 using namespace ARDOUR;
+
+/* For all ports' _connections: threads other than the process thread change and read them.
+ * While processing, the process lock keeps them as they are. */
+static std::recursive_mutex connections_lock;
+#define LOCK_CONNECTIONS() std::lock_guard<std::recursive_mutex> cl (connections_lock)
 
 BackendPort::BackendPort (PortEngineSharedImpl &b, const std::string& name, PortFlags flags)
 	: _backend (b)
@@ -104,6 +110,7 @@ BackendPort::store_connection (BackendPortHandle port)
 	 * delegate via _port_connection_queue (and perhaps maintain a separate list for is_connected())
 	 */
 	PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock (), PBD::Mutex::TryLock);
+	LOCK_CONNECTIONS ();
 	_connections.insert (port);
 }
 
@@ -138,6 +145,7 @@ void BackendPort::remove_connection (BackendPortHandle port)
 	 */
 	PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock (), PBD::Mutex::TryLock);
 
+	LOCK_CONNECTIONS ();
 	std::set<BackendPortPtr>::iterator it = _connections.find (port);
 	assert (it != _connections.end ());
 	_connections.erase (it);
@@ -152,6 +160,7 @@ void BackendPort::disconnect_all (BackendPortHandle self)
 	 * delegate via _port_connection_queue (and perhaps maintain a separate list for is_connected())
 	 */
 	PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock (), PBD::Mutex::TryLock);
+	LOCK_CONNECTIONS ();
 	while (!_connections.empty ()) {
 		std::set<BackendPortPtr>::iterator it = _connections.begin ();
 		(*it)->remove_connection (self);
@@ -163,11 +172,13 @@ void BackendPort::disconnect_all (BackendPortHandle self)
 bool
 BackendPort::is_connected (BackendPortHandle port) const
 {
+	LOCK_CONNECTIONS ();
 	return _connections.find (port) != _connections.end ();
 }
 
 bool BackendPort::is_physically_connected () const
 {
+	LOCK_CONNECTIONS ();
 	for (std::set<BackendPortPtr>::const_iterator it = _connections.begin (); it != _connections.end (); ++it) {
 		if ((*it)->is_physical ()) {
 			return true;
@@ -187,6 +198,7 @@ BackendPort::set_latency_range (const LatencyRange &latency_range, bool for_play
 
 	lr = latency_range;
 
+	LOCK_CONNECTIONS ();
 	for (std::set<BackendPortPtr>::const_iterator it = _connections.begin (); it != _connections.end (); ++it) {
 		if ((*it)->is_physical ()) {
 			(*it)->update_connected_latency (is_input ());
@@ -199,6 +211,7 @@ BackendPort::update_connected_latency (bool for_playback)
 {
 	LatencyRange lr;
 	lr.min = lr.max = 0;
+	LOCK_CONNECTIONS ();
 	for (std::set<BackendPortPtr>::const_iterator it = _connections.begin (); it != _connections.end (); ++it) {
 		LatencyRange l;
 		l = (*it)->latency_range (for_playback);
@@ -823,6 +836,7 @@ PortEngineSharedImpl::get_connections (PortEngine::PortHandle port_handle, std::
 
 	assert (0 == names.size ());
 
+	LOCK_CONNECTIONS ();
 	const std::set<BackendPortPtr>& connected_ports = port->get_connections ();
 
 	for (std::set<BackendPortPtr>::const_iterator i = connected_ports.begin (); i != connected_ports.end (); ++i) {
