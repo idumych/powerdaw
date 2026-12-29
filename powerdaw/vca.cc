@@ -9,7 +9,6 @@
 #include "undo.h"
 #include "windows.h"
 
-#include <Alert.h>
 #include <Button.h>
 #include <GroupView.h>
 #include <Invoker.h>
@@ -42,7 +41,6 @@ enum {
 	kMsgVcaGain  = 'Vgai',
 	kMsgVcaMute  = 'Vmut',
 	kMsgVcaSolo  = 'Vsol',
-	kMsgRemove   = 'Vrem',
 };
 
 /* Removed ones. A window can hold one until its next pulse, and must not be the one that
@@ -161,71 +159,101 @@ AssignVcaStep (RoutePtr route, VcaPtr vca, bool on)
 
 /* ---- adding and removing ------------------------------------------------------ */
 
+namespace {
+/* A VCA that steps in the history may take out and put back. */
+class KeptVca
+{
+public:
+	KeptVca (VcaPtr vca) : _vca (vca) {}
+
+	~KeptVca ()
+	{
+		/* removed, and no other step can bring it back */
+		if (_out) {
+			_vca->DropReferences ();
+			if (!_vca->session ().deletion_in_progress ()) {
+				removed.push_back (_vca);
+			}
+		}
+	}
+
+	/* the tracks keep their level */
+	void Remove ()
+	{
+		Session& session = _vca->session ();
+		_routes.clear ();
+		_vcas.clear ();
+		for (RoutePtr const& r : SortedRoutes (&session, true)) {
+			const std::vector<VcaPtr> of = VcasOf (r);
+			if (std::find (of.begin (), of.end (), _vca) != of.end ()) {
+				_routes.push_back ({ r, Assigned (r) });
+				Leave (r, _vca);
+			}
+		}
+		for (VcaPtr const& v : session.vca_manager ().vcas ()) { // from a session made in Ardour
+			if (v->slaved_to (_vca)) {
+				_vcas.push_back (v);
+				v->unassign (_vca);
+			}
+		}
+		session.vca_manager ().take_out (_vca);
+		_out = true;
+	}
+
+	void PutBack ()
+	{
+		_vca->session ().vca_manager ().put_back (_vca);
+		_out = false;
+		for (auto const& w : _vcas) {
+			if (VcaPtr v = w.lock ()) {
+				v->assign (_vca);
+			}
+		}
+		for (auto const& r : _routes) {
+			if (RoutePtr route = r.first.lock ()) {
+				Assign (route, r.second);
+			}
+		}
+	}
+
+private:
+	VcaPtr                                                  _vca;
+	bool                                                    _out = false;
+	std::vector<std::pair<std::weak_ptr<Route>, Assignment> > _routes; // that followed it
+	std::vector<std::weak_ptr<VCA> >                        _vcas;
+};
+}
+
+void
+AddVcaStep (Session* session)
+{
+	VcaPtr                   vca  = session->vca_manager ().create_vca (1, VCA::default_name_template ()).front ();
+	std::shared_ptr<KeptVca> kept = std::make_shared<KeptVca> (vca);
+	AddStep ({}, "add " + vca->name (), [kept] { kept->Remove (); }, [kept] { kept->PutBack (); });
+}
+
 void
 AddVca ()
 {
 	RunInApp ([] {
 		if (Session* session = App::Get ()->Session ()) {
-			session->vca_manager ().create_vca (1, VCA::default_name_template ());
+			AddVcaStep (session);
 			be_app->PostMessage (kMsgShowMixer);
 		}
 	});
 }
 
 void
-RemoveVca (VcaPtr vca)
+RemoveVcaStep (VcaPtr vca)
 {
-	/* the tracks keep their level; its undo steps go */
-	for (RoutePtr const& r : SortedRoutes (&vca->session (), true)) {
-		const std::vector<VcaPtr> of = VcasOf (r);
-		if (std::find (of.begin (), of.end (), vca) != of.end ()) {
-			Leave (r, vca);
-		}
+	const VCAList there = vca->session ().vca_manager ().vcas ();
+	if (std::find (there.begin (), there.end (), vca) == there.end ()) {
+		return; // chosen twice
 	}
-	removed.push_back (vca);
-	vca->session ().vca_manager ().remove_vca (vca);
+	std::shared_ptr<KeptVca> kept = std::make_shared<KeptVca> (vca);
+	kept->Remove ();
+	AddStep ({}, "remove " + vca->name (), [kept] { kept->PutBack (); }, [kept] { kept->Remove (); });
 }
-
-class RemoveVcaAlert : public BAlert, public SessionWindow
-{
-public:
-	RemoveVcaAlert (VcaPtr v)
-		: BAlert ("Remove", ("Remove the VCA fader \"" + v->name () + "\"? Its tracks keep the level they have now. This can't be undone.").c_str (),
-		          "Cancel", "Remove", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT)
-		, _invoker (v)
-	{
-		SetShortcut (0, B_ESCAPE);
-		SetDefaultButton (ButtonAt (0));
-	}
-
-	void Ask () { Go (&_invoker); }
-
-private:
-	/* called on the alert's thread */
-	class Invoker : public BInvoker
-	{
-	public:
-		Invoker (VcaPtr v) : BInvoker (new BMessage (kMsgRemove), NULL), _vca (v) {}
-		status_t Invoke (BMessage*) override
-		{
-			if (Message ()->GetInt32 ("which", 0) == 1) {
-				std::weak_ptr<VCA> weak = _vca;
-				RunInApp ([weak] {
-					VcaPtr v = weak.lock ();
-					if (v && std::find (removed.begin (), removed.end (), v) == removed.end ()) {
-						RemoveVca (v);
-					}
-				});
-			}
-			return B_OK;
-		}
-
-	private:
-		std::weak_ptr<VCA> _vca;
-	};
-
-	Invoker _invoker;
-};
 
 /* ---- the track strip's menu ---------------------------------------------------- */
 
@@ -349,9 +377,11 @@ public:
 			}
 		}));
 		menu->AddItem (new CallItem ("Remove", [weak] {
-			if (VcaPtr v = weak.lock ()) {
-				(new RemoveVcaAlert (v))->Ask ();
-			}
+			RunInApp ([weak] {
+				if (VcaPtr v = weak.lock ()) {
+					RemoveVcaStep (v);
+				}
+			});
 		}));
 		menu->SetAsyncAutoDestruct (true);
 		menu->Go (ConvertToScreen (where), true, true, true);

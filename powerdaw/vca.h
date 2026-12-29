@@ -23,9 +23,10 @@ std::string VcaLabel (std::shared_ptr<ARDOUR::Route>);
 /* Track ▸ Add VCA fader */
 void AddVca ();
 
-/* on the app thread, one step to undo */
+/* on the app thread, one step to undo each */
 void AssignVcaStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::VCA>, bool on);
-void RemoveVca (std::shared_ptr<ARDOUR::VCA>);
+void AddVcaStep (ARDOUR::Session*);
+void RemoveVcaStep (std::shared_ptr<ARDOUR::VCA>);
 
 /* when no window has one any more, before the session goes */
 void LetGoOfVcas ();

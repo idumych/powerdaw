@@ -9,7 +9,6 @@
 #include "undo.h"
 #include "windows.h"
 
-#include <Alert.h>
 #include <Beep.h>
 #include <Button.h>
 #include <Invoker.h>
@@ -40,7 +39,6 @@ enum {
 	kMsgFront        = 'Lfrt',
 	kMsgBack         = 'Lbck',
 	kMsgNameTake     = 'Tknm',
-	kMsgDeleteTake   = 'Tkdl',
 };
 
 /* "id": the region to select; without one, or with one it can't find, none */
@@ -116,6 +114,39 @@ RenameTake (Session* session, PlaylistPtr take, std::string const& name)
 	session->commit_reversible_command ();
 }
 
+namespace {
+/* A take that steps in the history may take out of the session and put back. */
+class KeptTake
+{
+public:
+	KeptTake (Session& session, PlaylistPtr take) : _session (session), _take (take) {}
+
+	~KeptTake ()
+	{
+		if (_out) {
+			_take->drop_references (); // the undo history lets go of it
+		}
+	}
+
+	void Remove ()
+	{
+		_session.playlists ()->remove (_take);
+		_out = true;
+	}
+
+	void PutBack ()
+	{
+		_session.playlists ()->add (_take);
+		_out = false;
+	}
+
+private:
+	Session&    _session; // clears its history before it goes
+	PlaylistPtr _take;
+	bool        _out = false;
+};
+}
+
 void
 DeleteTake (TrackPtr track, PlaylistPtr take)
 {
@@ -123,8 +154,9 @@ DeleteTake (TrackPtr track, PlaylistPtr take)
 		beep ();
 		return;
 	}
-	take->drop_references (); // the session's list and the undo history let go of it
-	track->session ().set_dirty ();
+	std::shared_ptr<KeptTake> kept = std::make_shared<KeptTake> (track->session (), take);
+	kept->Remove ();
+	AddStep ({ track }, "delete take", [kept] { kept->PutBack (); }, [kept] { kept->Remove (); });
 }
 
 class RenameTakeWindow : public BWindow, public SessionWindow
@@ -180,51 +212,6 @@ private:
 	BTextControl*           _name;
 };
 
-class DeleteTakeAlert : public BAlert, public SessionWindow
-{
-public:
-	DeleteTakeAlert (TrackPtr track, PlaylistPtr take)
-		: BAlert ("Delete take", ("Delete the take \"" + take->name () + "\" of \"" + track->name ()
-		          + "\"? Its regions go with it; recorded files stay in the session's folder. This can't be undone.").c_str (),
-		          "Cancel", "Delete", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT)
-		, _invoker (track, take)
-	{
-		SetShortcut (0, B_ESCAPE);
-		SetDefaultButton (ButtonAt (0));
-	}
-
-	void Ask () { Go (&_invoker); }
-
-private:
-	/* called on the alert's thread */
-	class Invoker : public BInvoker
-	{
-	public:
-		Invoker (TrackPtr track, PlaylistPtr take) : BInvoker (new BMessage (kMsgDeleteTake), NULL), _track (track), _take (take) {}
-		status_t Invoke (BMessage*) override
-		{
-			if (Message ()->GetInt32 ("which", 0) == 1) {
-				std::weak_ptr<Track>    track = _track;
-				std::weak_ptr<Playlist> take  = _take;
-				RunInApp ([track, take] {
-					TrackPtr    t = track.lock ();
-					PlaylistPtr p = take.lock ();
-					if (t && p) {
-						DeleteTake (t, p);
-					}
-				});
-			}
-			return B_OK;
-		}
-
-	private:
-		std::weak_ptr<Track>    _track;
-		std::weak_ptr<Playlist> _take;
-	};
-
-	Invoker _invoker;
-};
-
 static void
 FillTakes (BMenu* menu, TrackPtr track)
 {
@@ -262,11 +249,13 @@ FillTakes (BMenu* menu, TrackPtr track)
 		menu->AddItem (item);
 		if (!p->used ()) {
 			remove->AddItem (new CallItem (label.c_str (), [weak, take] {
-				TrackPtr    t = weak.lock ();
-				PlaylistPtr p = take.lock ();
-				if (t && p) {
-					(new DeleteTakeAlert (t, p))->Ask ();
-				}
+				RunInApp ([weak, take] {
+					TrackPtr    t = weak.lock ();
+					PlaylistPtr p = take.lock ();
+					if (t && p) {
+						DeleteTake (t, p);
+					}
+				});
 			}));
 		}
 	}

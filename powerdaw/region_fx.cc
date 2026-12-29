@@ -34,6 +34,7 @@
 #include "ardour/audioregion.h"
 #include "ardour/dB.h"
 #include "ardour/midi_region.h"
+#include "ardour/midi_stretch.h"
 #include "ardour/pitch.h"
 #include "ardour/playlist.h"
 #include "ardour/region_factory.h"
@@ -133,8 +134,9 @@ struct Work : public PBD::Progress {
 	const char*            name;  // of the undo step
 	const char*            title; // of the progress window
 	RegionSelection        regions;
-	std::function<bool (Work&, AudioPtr const&)> run; // one region, in the thread; false if it failed
+	std::function<bool (Work&, RegionPtr const&)> run; // one region, in the thread; false if it failed
 	std::function<void (AudioPtr const&, double)> apply; // with the found value, if there is no new region
+	bool                   midi = false; // MIDI regions too
 	std::vector<double>    values;  // for each region, from run ()
 	std::vector<RegionPtr> results; // the same
 	std::vector<std::weak_ptr<Source> > made; // all new sources, also those of a region that was not finished
@@ -278,10 +280,10 @@ EndWork ()
 				RegionPtr reg = RegionFactory::create (work->results[i], work->results[i]->derive_properties ());
 				/* a side of a split isn't continuous with the other one any more: see JoinSplit () */
 				AudioPtr ar = std::dynamic_pointer_cast<AudioRegion> (reg);
-				if (!ar->fade_in_active () && FadeLength (reg, FadeIn) <= 64) {
+				if (ar && !ar->fade_in_active () && FadeLength (reg, FadeIn) <= 64) {
 					ar->set_fade_in_active (true);
 				}
-				if (!ar->fade_out_active () && FadeLength (reg, FadeOut) <= 64) {
+				if (ar && !ar->fade_out_active () && FadeLength (reg, FadeOut) <= 64) {
 					ar->set_fade_out_active (true);
 				}
 				old.track->playlist ()->replace_region (old.region, reg, old.region->position ());
@@ -293,7 +295,7 @@ EndWork ()
 		TellSelect (work->tell, work->select, now);
 	}
 	if (work->failed && !work->stop) {
-		ShowAlert ("The audio could not be processed, and nothing was changed. The disk may be full, or a file missing.");
+		ShowAlert ("The region could not be processed, and nothing was changed. The disk may be full, or a file missing.");
 	}
 }
 
@@ -311,7 +313,7 @@ WorkThread (void*)
 	});
 	for (size_t i = 0; i < work.regions.size () && !work.stop && !work.failed; ++i) {
 		work.descend (1.f / work.regions.size ());
-		if (!work.run (work, std::dynamic_pointer_cast<AudioRegion> (work.regions[i].region))) {
+		if (!work.run (work, work.regions[i].region)) {
 			work.failed = true;
 		}
 		work.values.resize (i + 1);
@@ -330,7 +332,7 @@ static void
 StartWork (Session* session, RegionSelection const& selection, std::unique_ptr<Work> work)
 {
 	work->session = session;
-	work->regions = OfType (StillThere (selection), DataType::AUDIO);
+	work->regions = work->midi ? StillThere (selection) : OfType (StillThere (selection), DataType::AUDIO);
 	if (sWork || work->regions.empty ()) {
 		return;
 	}
@@ -360,8 +362,8 @@ NormalizeRegions (Session* session, RegionSelection const& selection, float peak
 	std::unique_ptr<Work> work (new Work);
 	work->name  = "normalize";
 	work->title = "Normalize";
-	work->run   = [] (Work& w, AudioPtr const& ar) {
-		w.values.push_back (ar->maximum_amplitude (&w));
+	work->run   = [] (Work& w, RegionPtr const& r) {
+		w.values.push_back (std::dynamic_pointer_cast<AudioRegion> (r)->maximum_amplitude (&w));
 		return true;
 	};
 	work->apply = [peak_dB] (AudioPtr const& ar, double peak) {
@@ -381,9 +383,9 @@ ReverseRegions (Session* session, RegionSelection const& selection, BMessenger d
 	work->title  = "Reverse";
 	work->tell   = done;
 	work->select = what;
-	work->run    = [] (Work& w, AudioPtr const& ar) {
+	work->run    = [] (Work& w, RegionPtr const& r) {
 		Reverse fx (*w.session);
-		if (fx.run (ar, &w) != 0) {
+		if (fx.run (r, &w) != 0) {
 			return false;
 		}
 		RegionPtr reg = fx.results.front ();
@@ -435,13 +437,19 @@ StretchRegions (Session* session, RegionSelection const& selection, int64 numera
 	if (semitones != 0) {
 		work->request.opts |= RubberBandStretcher::OptionPitchHighQuality;
 	}
-	work->run = [] (Work& w, AudioPtr const& ar) {
-		RBStretch fx (*w.session, w.request);
-		if (fx.run (ar, &w) != 0) {
+	work->midi = numerator != denominator; // their pitch is Transpose's
+	work->run  = [] (Work& w, RegionPtr const& r) {
+		std::unique_ptr<Filter> fx;
+		if (r->data_type () == DataType::MIDI) {
+			fx.reset (new MidiStretch (*w.session, w.request));
+		} else {
+			fx.reset (new RBStretch (*w.session, w.request));
+		}
+		if (fx->run (r, &w) != 0) {
 			return false;
 		}
-		RegionPtr reg = fx.results.front ();
-		reg->set_name (RegionFactory::new_region_name (ar->name ())); // the engine's "@150" loses a letter the second time
+		RegionPtr reg = fx->results.front ();
+		reg->set_name (RegionFactory::new_region_name (r->name ())); // the engine's "@150" loses a letter the second time
 		w.results.push_back (reg);
 		return true;
 	};
@@ -623,6 +631,7 @@ public:
 				.Add (cancel)
 				.Add (apply)
 			.End ();
+		_semitones->SetEnabled (!OfType (regions, DataType::AUDIO).empty ()); // MIDI has Transpose
 		if (regions.size () > 1) {
 			_length->SetEnabled (false); // each has its own
 			_length->SetText ("");
@@ -758,9 +767,10 @@ SyncRegionMenu (BMenu* menu, RegionSelection const& selection)
 	bool audio = !OfType (selection, DataType::AUDIO).empty (), midi = !OfType (selection, DataType::MIDI).empty ();
 	menu->FindItem (kMsgMute)->SetEnabled (audio || midi);
 	menu->FindItem (kMsgMute)->SetMarked (AllMuted (selection));
-	for (uint32 what : { kMsgGain, kMsgNormalize, kMsgReverse, kMsgStretch }) {
+	for (uint32 what : { kMsgGain, kMsgNormalize, kMsgReverse }) {
 		menu->FindItem (what)->SetEnabled (audio);
 	}
+	menu->FindItem (kMsgStretch)->SetEnabled (audio || midi);
 	menu->FindItem (kMsgTranspose)->SetEnabled (midi);
 	menu->FindItem ("Quantize")->SetEnabled (midi);
 }
@@ -797,8 +807,8 @@ RegionMenuMessage (BWindow* window, Session* session, RegionSelection const& sel
 			RunInApp ([=] { ReverseRegions (session, audio, me, select); });
 			return true;
 		case kMsgStretch:
-			if (!audio.empty ()) {
-				(new StretchWindow (window, session, audio, select))->Show ();
+			if (!selection.empty ()) {
+				(new StretchWindow (window, session, selection, select))->Show ();
 			}
 			return true;
 		case kMsgTranspose:

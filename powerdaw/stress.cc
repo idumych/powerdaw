@@ -436,9 +436,9 @@ EditVca ()
 	std::vector<std::shared_ptr<VCA> > vcas (all.begin (), all.end ());
 	std::shared_ptr<VCA> v = Pick (vcas);
 	if (!v || (Chance (10) && TheSession ()->vca_manager ().n_vcas () < 6)) {
-		TheSession ()->vca_manager ().create_vca (1, VCA::default_name_template ());
+		AddVcaStep (TheSession ());
 	} else if (Chance (8)) {
-		RemoveVca (v);
+		RemoveVcaStep (v);
 	} else if (Chance (30)) {
 		SetAutomated (v->gain_control (), Fraction ());
 	} else if (Chance (20)) {
@@ -743,7 +743,7 @@ static std::vector<Change> changes = {
 	{ "normalize", 3, [] { NormalizeRegions (TheSession (), PickRegions (), -Random (12)); } },
 	{ "reverse", 3, [] { ReverseRegions (TheSession (), PickRegions (), BMessenger (Window<EditorWindow> ()), 'Esel'); } },
 	{ "stretch and pitch", 3, [] {
-		StretchRegions (TheSession (), PickRegions (), 50 + Random (150), 100, Random (13) - 6, BMessenger (Window<EditorWindow> ()), 'Esel');
+		StretchRegions (TheSession (), PickRegions (Chance (30)), 50 + Random (150), 100, Random (13) - 6, BMessenger (Window<EditorWindow> ()), 'Esel');
 	} },
 	{ "transpose", 3, [] { TransposeRegions (TheSession (), PickRegions (true), Random (25) - 12); } },
 	{ "quantize", 3, [] { QuantizeRegions (TheSession (), PickRegions (true), Pick (std::vector<int> { 1920, 960, 640, 480, 240 })); } },

@@ -123,14 +123,33 @@ VCAManager::create_vca (uint32_t howmany, std::string const & name_template)
 void
 VCAManager::remove_vca (std::shared_ptr<VCA> vca)
 {
-	{
-		PBD::Mutex::Lock lm (lock);
-		_vcas.remove (vca);
-	}
+	take_out (vca);
 
 	/* this should cause deassignment and deletion */
 
 	vca->DropReferences ();
+}
+
+void
+VCAManager::put_back (std::shared_ptr<VCA> vca)
+{
+	VCAList vcal;
+	{
+		PBD::Mutex::Lock lm (lock);
+		_vcas.push_back (vca);
+		vcal.push_back (vca);
+	}
+	VCAAdded (vcal); /* EMIT SIGNAL */
+	_session.set_dirty ();
+}
+
+void
+VCAManager::take_out (std::shared_ptr<VCA> vca)
+{
+	{
+		PBD::Mutex::Lock lm (lock);
+		_vcas.remove (vca);
+	}
 
 	if (vca->is_selected () && !_session.deletion_in_progress ()) {
 		_session.selection().remove_stripable_by_id (vca->id());

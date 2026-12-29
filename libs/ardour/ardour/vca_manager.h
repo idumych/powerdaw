@@ -45,6 +45,11 @@ public:
 	VCAList create_vca (uint32_t how_many, std::string const & name = std::string());
 	void remove_vca (std::shared_ptr<VCA>);
 
+	/** for undo: like remove_vca, but the VCA lives on and can be put back.
+	 * Whatever is assigned to it has to be unassigned before. */
+	void take_out (std::shared_ptr<VCA>);
+	void put_back (std::shared_ptr<VCA>);
+
 	std::shared_ptr<VCA> vca_by_number(int32_t) const;
 	std::shared_ptr<VCA> vca_by_name (std::string const&) const;
 

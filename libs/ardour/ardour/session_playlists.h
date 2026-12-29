@@ -71,14 +71,16 @@ public:
 	std::vector<std::shared_ptr<Playlist> > get_unused () const;
 	uint32_t n_playlists() const;
 
+	/* public for undo of deleting a playlist: taken out it lives on, and can be put back */
+	bool add (std::shared_ptr<Playlist>);
+	void remove (std::shared_ptr<Playlist>);
+
 	void start_domain_bounce (Temporal::DomainBounceInfo&);
 	void finish_domain_bounce (Temporal::DomainBounceInfo&);
 
 private:
 	friend class Session;
 
-	bool add (std::shared_ptr<Playlist>);
-	void remove (std::shared_ptr<Playlist>);
 	void remove_weak (std::weak_ptr<Playlist>);
 	void track (bool, std::weak_ptr<Playlist>);
 	void update_tracking ();
