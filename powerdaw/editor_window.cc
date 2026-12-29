@@ -8,7 +8,10 @@
 #include "fades.h"
 #include "import.h"
 #include "routing.h"
+#include "markers.h"
 #include "midi.h"
+#include "ruler.h"
+#include "snap.h"
 #include "tempo.h"
 #include "windows.h"
 
@@ -54,7 +57,6 @@
 using namespace ARDOUR;
 
 static const float kRowHeight    = 56;
-static const float kRulerHeight  = 22;
 static const float kHeaderWidth  = 250;
 static const float kDefaultPixelsPerSec = 40;
 
@@ -85,6 +87,10 @@ enum {
 	kMsgDuplicate  = 'Edup',
 	kMsgMetronome  = 'Tmet',
 	kMsgTempo      = 'Ttmp',
+	kMsgTempoChange = 'Ttmc',
+	kMsgAddMarker  = 'Tmkr',
+	kMsgLastMarker = 'Tmkp',
+	kMsgNextMarker = 'Tmkn',
 	kMsgZoomIn     = 'Vzin',
 	kMsgZoomOut    = 'Vzou',
 	kMsgVWheel     = 'Vwhl',
@@ -282,6 +288,7 @@ public:
 	TimelineView (ARDOUR::Session* session)
 		: BView ("timeline", B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE)
 		, _session (session)
+		, _ruler (session)
 		, _scroll (0)
 		, _playhead (0)
 	{
@@ -326,6 +333,7 @@ public:
 	{
 		_selected.reset ();
 		_selected_track.reset ();
+		_ruler.ClearSelection ();
 		for (auto const& l : _lanes) {
 			if (l) {
 				l->ClearSelection ();
@@ -372,9 +380,12 @@ public:
 	}
 	TimeScale Scale () const { return { _pps / (double)_session->nominal_sample_rate (), _scroll }; }
 
-	/* deletes the selected automation point; false if there is none */
+	/* deletes the selected marker or automation point; false if there is none */
 	bool DeletePoint ()
 	{
+		if (_ruler.DeleteSelected ()) {
+			return true;
+		}
 		for (auto const& l : _lanes) {
 			if (l && l->DeletePoint ()) {
 				return true;
@@ -489,6 +500,9 @@ public:
 	/* redraw only the old and new playhead columns while rolling */
 	void MovePlayhead ()
 	{
+		if (_ruler.Changed ()) {
+			Invalidate ();
+		}
 		float old = floorf (X (_playhead));
 		_playhead = _session->audible_sample ();
 		float x   = floorf (X (_playhead));
@@ -541,7 +555,7 @@ public:
 
 
 		/* ruler */
-		BRect ruler (b.left, 0, b.right, kRulerHeight - 1);
+		BRect ruler (b.left, 0, b.right, kTimeRulerHeight - 1);
 		SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
 		FillRect (ruler & update);
 		SetHighUIColor (B_PANEL_TEXT_COLOR);
@@ -562,7 +576,7 @@ public:
 				break;
 			}
 			bool major = n % 5 == 0;
-			StrokeLine (BPoint (x, kRulerHeight - (major ? 9 : 4)), BPoint (x, kRulerHeight - 1));
+			StrokeLine (BPoint (x, kTimeRulerHeight - (major ? 9 : 4)), BPoint (x, kTimeRulerHeight - 1));
 			if (major) {
 				double  t = n * step;
 				int     m = (int)(t / 60);
@@ -572,11 +586,13 @@ public:
 				} else {
 					label.SetToFormat ("%d:%02d", m, (int)(t - m * 60 + 0.5));
 				}
-				DrawString (label, BPoint (x + 3, kRulerHeight - 8));
+				DrawString (label, BPoint (x + 3, kTimeRulerHeight - 8));
 			}
 		}
 		SetHighColor (line);
-		StrokeLine (BPoint (b.left, kRulerHeight - 1), BPoint (b.right, kRulerHeight - 1));
+		StrokeLine (BPoint (b.left, kTimeRulerHeight - 1), BPoint (b.right, kTimeRulerHeight - 1));
+
+		_ruler.Draw (this, update, Scale ());
 
 		/* loop range on the ruler */
 		Location* loop = _session->locations ()->auto_loop_location ();
@@ -689,6 +705,12 @@ public:
 		std::shared_ptr<Track>  track;
 		int32                   clicks = 1;
 		Window ()->CurrentMessage ()->FindInt32 ("clicks", &clicks);
+		if (where.y < kRulerHeight) {
+			ClearSelection ();
+		}
+		if (_ruler.MouseDown (this, where, Scale (), clicks)) {
+			return;
+		}
 		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
 			_row = RowAt (where.y);
 		}
@@ -741,7 +763,7 @@ public:
 			return;
 		}
 		/* click on empty space moves the playhead */
-		samplepos_t      s       = Sample (where.x);
+		samplepos_t      s       = Snapped (Sample (where.x));
 		ARDOUR::Session* session = _session;
 		RunInApp ([session, s] { session->request_locate (s); });
 	}
@@ -771,7 +793,7 @@ public:
 			if (to && to->data_type () != DataType::AUDIO) {
 				to.reset ();
 			}
-			samplepos_t      at      = Sample (where.x);
+			samplepos_t      at      = Snapped (Sample (where.x));
 			ARDOUR::Session* session = _session;
 			BMessage         refs (*msg);
 			RunInApp ([session, refs, to, at] { ImportRefs (session, &refs, to, at); });
@@ -782,6 +804,9 @@ public:
 
 	void MouseMoved (BPoint where, uint32, const BMessage*) override
 	{
+		if (_ruler.MouseMoved (this, where, Scale ())) {
+			return;
+		}
 		if (_lane) {
 			_lane->MouseMoved (where, LaneFrame (std::find (_lanes.begin (), _lanes.end (), _lane) - _lanes.begin ()), Scale ());
 			Invalidate ();
@@ -827,6 +852,9 @@ public:
 
 	void MouseUp (BPoint where) override
 	{
+		if (_ruler.MouseUp (this, where, Scale ())) {
+			return;
+		}
 		if (_lane) {
 			MouseMoved (where, B_INSIDE_VIEW, NULL);
 			_lane->MouseUp ();
@@ -912,6 +940,10 @@ private:
 		samplepos_t by     = llrint ((x - _drag_from) * _session->nominal_sample_rate () / _pps);
 		samplepos_t pos    = _selected->position_sample ();
 		samplecnt_t length = _selected->length_samples ();
+		if (fabsf (x - _drag_from) >= 2) { // else it's a click
+			samplepos_t edge = _drag == DragEnd ? pos + length : pos;
+			by               = Snapped (std::max<samplepos_t> (0, edge + by)) - edge;
+		}
 		samplecnt_t least  = std::min<samplecnt_t> (length, _session->nominal_sample_rate () / 100);
 		bool        audio  = _selected->data_type () == DataType::AUDIO;
 		if (_drag == DragMove || !audio) {
@@ -928,6 +960,7 @@ private:
 	ARDOUR::Session*        _session;
 	RouteVector             _routes;
 	LaneVector              _lanes;
+	SongRuler               _ruler;
 	std::shared_ptr<AutomationLane> _lane; // a point in it is being dragged
 	float                   _scroll;
 	samplepos_t             _playhead; // as drawn
@@ -1016,8 +1049,13 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	transport->AddItem (Item ("Record", kMsgRecord, 'R', B_SHIFT_KEY));
 	transport->AddItem (Item ("Loop", kMsgLoop, 'L', B_SHIFT_KEY));
 	transport->AddSeparatorItem ();
+	transport->AddItem (Item ("Add marker", kMsgAddMarker, 'M')); // at the playhead
+	transport->AddItem (Item ("Previous marker", kMsgLastMarker, B_LEFT_ARROW));
+	transport->AddItem (Item ("Next marker", kMsgNextMarker, B_RIGHT_ARROW));
+	transport->AddSeparatorItem ();
 	transport->AddItem (_metronome_item = Item ("Metronome", kMsgMetronome, 'K'));
 	transport->AddItem (Item ("Tempo…", kMsgTempo));
+	transport->AddItem (Item ("Add tempo change…", kMsgTempoChange)); // at the playhead's bar
 	bar->AddItem (transport);
 
 	BMenu* window = new BMenu ("Window");
@@ -1077,7 +1115,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 		.End ()
 		.AddGroup (B_HORIZONTAL, 0)
 			.AddGroup (B_VERTICAL, 0)
-				.AddStrut (kRulerHeight)
+				.Add (NewRulerCorner ())
 				.Add (header_scroll)
 				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 			.End ()
@@ -1431,6 +1469,25 @@ EditorWindow::MessageReceived (BMessage* msg)
 
 		case kMsgTempo:
 			ShowTempoWindow (this, _session, _session->audible_sample ());
+			break;
+
+		case kMsgTempoChange:
+			ShowTempoChangeWindow (this, _session, BarAt (timepos_t (_session->audible_sample () + 1).beats ()).from);
+			break;
+
+		case kMsgAddMarker:
+			RunInApp ([session] { AddMarker (session, session->audible_sample ()); });
+			break;
+
+		case kMsgLastMarker:
+		case kMsgNextMarker: {
+			bool next = msg->what == kMsgNextMarker;
+			RunInApp ([session, next] { GoToMarker (session, next); });
+			break;
+		}
+
+		case kMsgSnap:
+			SetTimelineSnap (msg->GetInt32 ("unit", kSnapOff));
 			break;
 
 		case kMsgSplit: {

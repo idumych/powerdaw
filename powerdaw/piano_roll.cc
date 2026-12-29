@@ -7,6 +7,7 @@
  */
 #include "app.h"
 #include "midi.h"
+#include "snap.h"
 #include "windows.h"
 
 #include <Clipboard.h>
@@ -52,7 +53,7 @@ using Temporal::timepos_t;
 static const float  kKeysWidth   = 58;
 static const float  kRulerHeight = 20;
 static const float  kRowHeight   = 12;
-static const int32  kBar         = -1;   // snap to bars
+static const int32  kBar         = kSnapBar;
 static const int64  kShortest    = 120;  // ticks: a 1/64 note, the least a drag leaves
 static const char*  kNotesType   = "application/x-vnd.powerdaw-notes"; // on the clipboard
 
@@ -617,15 +618,7 @@ private:
 	/* the grid line before b, or the nearest one; lines are counted from each bar's start */
 	Beats Snap (Beats b, bool nearest) const
 	{
-		if (_grid == 0 || b < Beats ()) {
-			return std::max (b, Beats ());
-		}
-		int   bar  = TempoMap::use ()->bbt_at (b).bars;
-		Beats from = BarStart (bar), next = BarStart (bar + 1);
-		int64 step = _grid == kBar ? (next - from).to_ticks () : _grid;
-		Beats low  = from + Beats::ticks ((b - from).to_ticks () / step * step);
-		Beats high = std::min (low + Beats::ticks (step), next);
-		return nearest && b - low >= high - b ? high : low;
+		return SnapToGrid (b, _grid, nearest);
 	}
 
 	/* the grid's step at t; a quarter note when it's off */

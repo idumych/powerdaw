@@ -4,6 +4,7 @@
  */
 #include "tempo.h"
 #include "app.h"
+#include "snap.h"
 
 #include <Alert.h>
 #include <Button.h>
@@ -18,6 +19,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 
 #include "ardour/amp.h"
 #include "ardour/dB.h"
@@ -29,19 +31,83 @@ using namespace ARDOUR;
 using namespace Temporal;
 
 static const uint32 kMsgSet     = 'Mset';
+static const uint32 kMsgRemove  = 'Mrem';
 static const double kLeastBPM   = 10, kMostBPM = 999;
 static const int    kMostBeats  = 32;
 static const int    kQuietest   = -40; // dB
 
+static BString
+BPMText (TempoPoint const& t)
+{
+	BString text;
+	text.SetToFormat ("%.6g BPM", round (t.quarter_notes_per_minute () * 100) / 100);
+	return text;
+}
+
+static BString
+MeterText (Meter const& m)
+{
+	BString text;
+	text.SetToFormat ("%d/%d", m.divisions_per_bar (), m.note_value ());
+	return text;
+}
+
+static bool
+SameTempo (TempoPoint const& t, double bpm)
+{
+	return fabs (t.quarter_notes_per_minute () - bpm) < 0.005;
+}
+
+static bool
+SameMeter (Meter const& m, int beats, int note)
+{
+	return m == Meter (beats, note);
+}
+
+/* What is in force at a time: metric_at (), as tempo_at () and meter_at () leave out what
+ * begins just there. */
 BString
 TempoText (samplepos_t at)
 {
 	TempoMap::SharedPtr map (TempoMap::use ());
-	Meter const&        meter = map->meter_at (timepos_t (at));
-	BString             text;
-	text.SetToFormat ("%.6g BPM %d/%d", round (map->tempo_at (timepos_t (at)).quarter_notes_per_minute () * 100) / 100,
-	                  meter.divisions_per_bar (), meter.note_value ());
-	return text;
+	BString             text (BPMText (map->metric_at (timepos_t (at)).tempo ()));
+	return text << " " << MeterText (map->metric_at (timepos_t (at)).meter ());
+}
+
+std::vector<TempoChange>
+TempoChanges ()
+{
+	TempoMap::SharedPtr      map (TempoMap::use ());
+	std::vector<TempoChange> out;
+	auto                     m = map->meters ().begin ();
+	auto                     t = map->tempos ().begin ();
+	while (t != map->tempos ().end () || m != map->meters ().end ()) {
+		bool tempo = m == map->meters ().end () || (t != map->tempos ().end () && t->beats () <= m->beats ());
+		bool meter = t == map->tempos ().end () || (m != map->meters ().end () && m->beats () <= t->beats ());
+		out.push_back ({ tempo ? t->beats () : m->beats (), "" });
+		if (tempo) {
+			out.back ().text << BPMText (*t++);
+		}
+		if (meter) {
+			out.back ().text << (tempo ? " " : "") << MeterText (*m++);
+		}
+	}
+	return out;
+}
+
+/* One undoable step. Its begin comes first, as the engine adds to it: automation that
+ * follows the MIDI regions the update moves. */
+static void
+ChangeMap (Session* session, const char* name, std::function<void (TempoMap&)> change)
+{
+	TempoMap::WritableSharedPtr map (TempoMap::write_copy ());
+	XMLNode*                    before = &map->get_state ();
+	change (*map);
+	session->begin_reversible_command (name);
+	TempoMap::update (map);
+	TempoMap::fetch ();
+	session->add_command (new TempoCommand (name, before, &map->get_state ()));
+	session->commit_reversible_command ();
 }
 
 void
@@ -50,25 +116,70 @@ SetTempo (Session* session, samplepos_t at, double bpm, int beats, int note)
 	timepos_t pos (at);
 	{
 		TempoMap::SharedPtr now (TempoMap::fetch ());
-		Meter const&        meter = now->meter_at (pos);
-		if (fabs (now->tempo_at (pos).quarter_notes_per_minute () - bpm) < 0.005 && meter == Meter (beats, note)) {
+		if (SameTempo (now->metric_at (pos).tempo (), bpm) && SameMeter (now->metric_at (pos).meter (), beats, note)) {
 			return;
 		}
 	}
-	TempoMap::WritableSharedPtr map (TempoMap::write_copy ());
-	XMLNode*                    before = &map->get_state ();
-	TempoPoint&                 tempo  = const_cast<TempoPoint&> (map->tempo_at (pos));
-	timepos_t                   bar (map->meter_at (pos).beats ());
-	if (fabs (tempo.quarter_notes_per_minute () - bpm) >= 0.005) {
-		map->change_tempo (tempo, Tempo (bpm, 4));
+	ChangeMap (session, "tempo", [&] (TempoMap& map) {
+		TempoPoint& tempo = const_cast<TempoPoint&> (map.metric_at (pos).tempo ());
+		timepos_t   bar (map.metric_at (pos).meter ().beats ());
+		if (!SameTempo (tempo, bpm)) {
+			map.change_tempo (tempo, Tempo (bpm, 4));
+		}
+		map.set_meter (Meter (beats, note), bar); // replaces the one that is there
+	});
+}
+
+static bool
+IsChange (TempoMap const& map, Beats at)
+{
+	return map.metric_at (at).tempo ().beats () == at || map.metric_at (at).meter ().beats () == at;
+}
+
+void
+SetTempoChange (Session* session, Beats at, double bpm, int beats, int note)
+{
+	{
+		TempoMap::SharedPtr now (TempoMap::fetch ());
+		if (IsChange (*now, at) && SameTempo (now->metric_at (at).tempo (), bpm) && SameMeter (now->metric_at (at).meter (), beats, note)) {
+			return;
+		}
 	}
-	map->set_meter (Meter (beats, note), bar); // replaces the one that is there
-	/* first, as the engine adds to it: automation that follows the MIDI regions the update moves */
-	session->begin_reversible_command ("tempo");
-	TempoMap::update (map);
-	TempoMap::fetch ();
-	session->add_command (new TempoCommand ("tempo", before, &map->get_state ()));
-	session->commit_reversible_command ();
+	ChangeMap (session, "tempo change", [&] (TempoMap& map) {
+		if (!SameMeter (map.metric_at (at).meter (), beats, note)) {
+			map.set_meter (Meter (beats, note), timepos_t (at));
+		}
+		TempoPoint& tempo = const_cast<TempoPoint&> (map.metric_at (at).tempo ());
+		if (tempo.beats () == at) {
+			if (!SameTempo (tempo, bpm)) {
+				map.change_tempo (tempo, Tempo (bpm, 4));
+			}
+		} else if (!SameTempo (tempo, bpm) || !IsChange (map, at)) {
+			map.set_tempo (Tempo (bpm, 4), timepos_t (at));
+		}
+	});
+}
+
+void
+RemoveTempoChange (Session* session, Beats at)
+{
+	if (at == Beats () || !IsChange (*TempoMap::fetch (), at)) {
+		return;
+	}
+	ChangeMap (session, "remove tempo change", [&] (TempoMap& map) {
+		for (auto const& b : map.bartimes ()) {
+			if (b.beats () == at) { // Ardour's: all in one
+				map.remove_bartime (b);
+				return;
+			}
+		}
+		if (map.metric_at (at).tempo ().beats () == at) {
+			map.remove_tempo (map.metric_at (at).tempo ());
+		}
+		if (map.metric_at (at).meter ().beats () == at) {
+			map.remove_meter (map.metric_at (at).meter ());
+		}
+	});
 }
 
 class VolumeSlider : public BSlider
@@ -88,18 +199,20 @@ private:
 class TempoWindow : public BWindow
 {
 public:
-	TempoWindow (BWindow* parent, Session* session, samplepos_t at)
+	/* change: for the change at `at` or a new one there, else for what is in force */
+	TempoWindow (BWindow* parent, Session* session, samplepos_t at, bool change = false)
 		: BWindow (BRect (0, 0, 320, 160), "Tempo", B_TITLED_WINDOW,
 		           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE)
 		, _session (session)
 		, _at (at)
+		, _change (change)
 	{
 		SetFeel (B_MODAL_SUBSET_WINDOW_FEEL);
 		AddToSubset (parent);
 
 		TempoMap::SharedPtr map (TempoMap::fetch ());
-		Temporal::TempoPoint const& tempo = map->tempo_at (timepos_t (at));
-		Temporal::MeterPoint const& meter = map->meter_at (timepos_t (at));
+		Temporal::TempoPoint const& tempo = map->metric_at (timepos_t (at)).tempo ();
+		Temporal::MeterPoint const& meter = map->metric_at (timepos_t (at)).meter ();
 
 		BString text;
 		text.SetToFormat ("%.6g", round (tempo.quarter_notes_per_minute () * 100) / 100);
@@ -127,11 +240,33 @@ public:
 			text.SetToFormat ("The tempo from bar %d, the time signature from bar %d, up to the next change",
 			                  (int)tempo.bbt ().bars, (int)meter.bbt ().bars);
 		}
+		BButton* remove = NULL;
+		BButton* set    = new BButton ("set", "Set", new BMessage (kMsgSet));
+		if (change) {
+			_beat           = timepos_t (at).beats ();
+			BBT_Time bbt    = map->bbt_at (_beat);
+			bool     exists = IsChange (*map, _beat);
+			text.SetToFormat ("From bar %d, up to the next change", (int)bbt.bars);
+			if (!bbt.is_bar ()) { // made in Ardour
+				text.SetToFormat ("From bar %d, beat %d, up to the next change", (int)bbt.bars, (int)bbt.beats);
+				_beats->SetEnabled (false);
+				_note->SetEnabled (false);
+			}
+			SetTitle (exists ? "Tempo change" : "Add tempo change");
+			if (!exists) {
+				set->SetLabel ("Add");
+			} else if (_beat > Beats ()) {
+				remove = new BButton ("remove", "Remove", new BMessage (kMsgRemove));
+			}
+		}
 		BStringView* where = new BStringView ("where", text);
 
 		BButton* cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
-		BButton* set    = new BButton ("set", "Set", new BMessage (kMsgSet));
 		set->MakeDefault (true);
+		BGroupLayout* buttons = BLayoutBuilder::Group<> (B_HORIZONTAL).AddGlue ().Add (cancel).Add (set);
+		if (remove) {
+			buttons->AddView (0, remove);
+		}
 
 		BLayoutBuilder::Group<> (this, B_VERTICAL)
 			.SetInsets (B_USE_WINDOW_INSETS)
@@ -142,11 +277,11 @@ public:
 			.End ()
 			.Add (where)
 			.Add (_volume)
-			.AddGroup (B_HORIZONTAL)
-				.AddGlue ()
-				.Add (cancel)
-				.Add (set)
-			.End ();
+			.Add (buttons);
+
+		if (change) {
+			_volume->Hide ();
+		}
 
 		_bpm->MakeFocus (true);
 		_bpm->TextView ()->SelectAll ();
@@ -155,6 +290,13 @@ public:
 
 	void MessageReceived (BMessage* msg) override
 	{
+		if (msg->what == kMsgRemove) {
+			Session* session = _session;
+			Beats    beat    = _beat;
+			RunInApp ([=] { RemoveTempoChange (session, beat); });
+			Quit ();
+			return;
+		}
 		if (msg->what != kMsgSet) {
 			BWindow::MessageReceived (msg);
 			return;
@@ -176,6 +318,12 @@ public:
 		float    gain    = _volume->Value () <= kQuietest ? 0 : dB_to_coefficient (_volume->Value ());
 		Session*    session = _session;
 		samplepos_t at      = _at;
+		if (_change) {
+			Beats beat = _beat;
+			RunInApp ([=] { SetTempoChange (session, beat, bpm, beats, note); });
+			Quit ();
+			return;
+		}
 		RunInApp ([=] {
 			std::shared_ptr<GainControl> volume = session->click_gain ()->gain_control ();
 			if (fabs (volume->get_value () - gain) > 0.001) {
@@ -199,6 +347,8 @@ private:
 
 	Session*      _session;
 	samplepos_t   _at;
+	bool          _change;
+	Beats         _beat; // of the change
 	BTextControl* _bpm;
 	BTextControl* _beats;
 	BMenuField*   _note;
@@ -209,4 +359,10 @@ void
 ShowTempoWindow (BWindow* parent, Session* session, samplepos_t at)
 {
 	(new TempoWindow (parent, session, at))->Show ();
+}
+
+void
+ShowTempoChangeWindow (BWindow* parent, Session* session, Beats at)
+{
+	(new TempoWindow (parent, session, SampleAt (at), true))->Show ();
 }
