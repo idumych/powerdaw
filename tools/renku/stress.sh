@@ -13,6 +13,7 @@ export LIBRARY_PATH="$lib:${LIBRARY_PATH:-%A/lib:$HOME/config/non-packaged/lib:$
 # the tone that shows dropouts in captured sound
 mkdir -p ~/.config/ardour9/scripts ~/stress-runs
 cp "$tree/tools/renku/test_tone.lua" ~/.config/ardour9/scripts/
+[ "$from" -ef ~/stress-session ] && { echo "~/stress-session is overwritten: give another folder" >&2; exit 1; }
 for seed in $(seq $first $last); do
 	rm -rf ~/stress-session
 	cp -r "$from" ~/stress-session

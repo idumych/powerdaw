@@ -8,6 +8,7 @@
 #include <View.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace ARDOUR { class PluginInfo; class PluginInsert; class Processor; class Route; }
@@ -19,14 +20,13 @@ class BButton;
 class BPopUpMenu;
 class ProcessorListView;
 
-/* an alert with an OK button; doesn't wait for it */
-void Warn (const char* text);
-
-/* the LV2 and LADSPA plugins the engine found, by name, without the hidden ones */
+/* looks for plugins; on the app thread */
+void ScanPlugins ();
+/* what that found, by name, without the hidden ones; for any thread */
 std::vector<std::shared_ptr<ARDOUR::PluginInfo> > KnownPlugins (bool instruments_only);
+std::string PluginTags (std::shared_ptr<ARDOUR::PluginInfo> const&);
 
-/* a menu of the instruments, starting with "None"; the marked item's "index" is the
- * place in KnownPlugins (true), or -1 */
+/* a menu of the instruments, starting with "None"; the others have a "plugin", its unique_id */
 BPopUpMenu* InstrumentMenu ();
 
 /* In a mixer strip: the route's processors in signal order (plugins and the fader),

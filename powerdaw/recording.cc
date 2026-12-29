@@ -4,6 +4,7 @@
  */
 #include "recording.h"
 #include "app.h"
+#include "snap.h"
 #include "takes.h"
 #include "undo.h"
 
@@ -131,9 +132,10 @@ MakePunchRange (Session* session, std::shared_ptr<Region> const& selected)
 	} else if (loop) {
 		SetPunchRange (session, loop->start_sample (), loop->end_sample ());
 	} else {
-		TempoMap::SharedPtr map = TempoMap::fetch ();
-		const int           bar = map->bbt_at (timepos_t (session->audible_sample ())).bars;
-		SetPunchRange (session, map->sample_at (BBT_Argument (bar, 1, 0)), map->sample_at (BBT_Argument (bar + 4, 1, 0)));
+		TempoMap::fetch ();
+		Temporal::Beats from, to;
+		FourBars (timepos_t (session->audible_sample ()).beats (), from, to);
+		SetPunchRange (session, SampleAt (from), SampleAt (to));
 	}
 }
 
@@ -169,10 +171,11 @@ MoveLoopEnd (Session* session, bool to_start)
 		start = range->start_sample ();
 		end   = range->end_sample ();
 	} else {
-		TempoMap::SharedPtr map = TempoMap::fetch ();
-		const int           bar = map->bbt_at (timepos_t (at)).bars;
-		start = map->sample_at (BBT_Argument (bar, 1, 0));
-		end   = map->sample_at (BBT_Argument (bar + 4, 1, 0));
+		TempoMap::fetch ();
+		Temporal::Beats first, last;
+		FourBars (timepos_t (at).beats (), first, last);
+		start = SampleAt (first);
+		end   = SampleAt (last);
 	}
 	if (to_start) {
 		SetLoopRange (session, at, at < end ? end : at + end - start);

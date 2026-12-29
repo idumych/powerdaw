@@ -4443,6 +4443,8 @@ Session::cleanup_sources (CleanupReport& rep)
 	Searchpath asp;
 	Searchpath msp;
 	set<std::shared_ptr<Source> > sources_used_by_this_snapshot;
+	std::set<std::shared_ptr<Source> > capture_sources;
+	std::shared_ptr<RouteList const> rl = routes.reader ();
 
 	_state_of_the_state = StateOfTheState (_state_of_the_state | InCleanup);
 
@@ -4470,6 +4472,15 @@ Session::cleanup_sources (CleanupReport& rep)
 
 	_playlists->sync_all_regions_with_regions ();
 
+	/* what the tracks will record into: a MIDI file can be there already, without events. The
+	 * next take would go into a file that this session doesn't know any more.
+	 */
+	for (auto const& i : *rl) {
+		if (std::shared_ptr<Track> tr = std::dynamic_pointer_cast<Track> (i)) {
+			tr->collect_write_sources (capture_sources);
+		}
+	}
+
 	/* find all un-used sources */
 
 	rep.paths.clear ();
@@ -4485,7 +4496,7 @@ Session::cleanup_sources (CleanupReport& rep)
 			continue;
 		}
 
-		if (!i.second->used ()) {
+		if (!i.second->used () && !capture_sources.count (i.second)) {
 			dead_sources.insert (i.second);
 		}
 	}
@@ -4562,7 +4573,7 @@ Session::cleanup_sources (CleanupReport& rep)
 		 * of sources used by this snapshot.
 		 */
 
-		if (sources_used_by_this_snapshot.find (i->second) != sources_used_by_this_snapshot.end()) {
+		if (capture_sources.count (i->second) || sources_used_by_this_snapshot.find (i->second) != sources_used_by_this_snapshot.end()) {
 			/* this source is in use by this snapshot */
 			sources_used_by_all_snapshots.insert (fs->path());
 			cerr << "Source from source list found in used_by_this_snapshot (" << fs->path() << ")\n";
@@ -6002,6 +6013,8 @@ Session::save_as (SaveAs& saveas)
 		}
 	};
 
+	bool new_write_sources = false;
+
 	auto back_to_old = [&] {
 		session_dirs = old_session_dirs;
 		for (auto const& i : old_source_paths) {
@@ -6017,6 +6030,9 @@ Session::save_as (SaveAs& saveas)
 		(*_session_dir) = old_sd;
 		config.set_audio_search_path (old_config_search_path[DataType::AUDIO]);
 		config.set_midi_search_path (old_config_search_path[DataType::MIDI]);
+		if (new_write_sources) {
+			reset_write_sources (false); // or the next take would go into the removed folder
+		}
 		if (!old_dirty) {
 			unset_dirty ();
 		}
@@ -6366,6 +6382,7 @@ Session::save_as (SaveAs& saveas)
 
 			/* ensure that all existing tracks reset their current capture source paths
 			 */
+			new_write_sources = true;
 			reset_write_sources (true);
 
 			/* creating new write sources marks the session as

@@ -41,6 +41,17 @@ BarAt (Beats b)
 	return bar;
 }
 
+void
+FourBars (Beats b, Beats& from, Beats& to)
+{
+	Bar bar = BarAt (b);
+	from    = bar.from;
+	for (int i = 1; i < 4; ++i) {
+		bar = BarAt (bar.next + Beats::ticks (1));
+	}
+	to = bar.next;
+}
+
 Beats
 BeatAt (Beats b)
 {

@@ -97,15 +97,13 @@ def build(bld):
     bld.add_group()
     bld.install_as(os.path.join(bld.env['LIBDIR'], 'PowerDAW'), bld.path.find_or_declare('PowerDAW'), chmod = 0o755)
 
-    # launcher: sets the library and data paths like the other tools' wrappers
+    # the command: a script, as the libraries are looked up next to the path that is started
     obj              = bld(features = 'subst')
     obj.source       = 'powerdaw.sh.in'
     obj.target       = 'powerdaw'
     obj.chmod        = 0o755
     obj.install_path = bld.env['BINDIR']
     obj.LIBDIR       = os.path.normpath(bld.env['DLLDIR'])
-    obj.DATADIR      = os.path.normpath(bld.env['DATADIR'])
-    obj.CONFDIR      = os.path.normpath(bld.env['CONFDIR'])
 
     # powerdaw-diagnose: a script, the program that lists the Media Kit's nodes, and a sound test
     tools = bld.path.parent.find_dir('tools/renku')

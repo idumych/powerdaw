@@ -120,7 +120,8 @@ static PortNames
 Connected (std::shared_ptr<IO> io)
 {
 	PortNames out;
-	for (auto const& p : *io->ports ()) {
+	auto ports = io->ports (); // held: another thread can replace the list
+	for (auto const& p : *ports) {
 		std::vector<std::string> names;
 		p->get_connections (names);
 		for (auto const& n : names) {

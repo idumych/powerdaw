@@ -23,6 +23,7 @@
 #include <TextControl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "pbd/strsplit.h"
@@ -114,7 +115,12 @@ Refresh ()
 static std::vector<Group>
 Groups ()
 {
-	RunInApp (Refresh);
+	/* every strip asks, several times a second: one answer does for all */
+	static std::atomic<bigtime_t> asked (0);
+	bigtime_t                     last = asked, now = system_time ();
+	if (now - last > 100000 && asked.compare_exchange_strong (last, now)) {
+		RunInApp (Refresh);
+	}
 	std::lock_guard<std::mutex> lm (lock);
 	return known;
 }
@@ -418,6 +424,7 @@ public:
 		const Group* g = Shown ();
 		switch (msg->what) {
 			case kMsgAdd:
+				Rename (); // the button doesn't take the focus from a name just typed
 				_select_new = true;
 				AddGroup (PBD::ID (0));
 				break;
@@ -438,9 +445,7 @@ public:
 				}
 				break;
 			case kMsgName:
-				if (g && _name->Text ()[0] && g->name != _name->Text ()) {
-					SetProperty (g->id, "name", std::string (_name->Text ()));
-				}
+				Rename ();
 				break;
 			case kMsgColor:
 				if (g) {
@@ -482,6 +487,15 @@ private:
 		return NULL;
 	}
 
+	/* the shown group, to what is in the field */
+	void Rename ()
+	{
+		const Group* g = Shown ();
+		if (g && _name->Text ()[0] && g->name != _name->Text ()) {
+			SetProperty (g->id, "name", std::string (_name->Text ()));
+		}
+	}
+
 	void Sync (bool now)
 	{
 		Session* session = App::Get ()->Session ();
@@ -489,6 +503,7 @@ private:
 			return; // let the engine apply the user's change first
 		}
 		std::vector<Group> groups = Groups ();
+		const PBD::ID      before = _shown;
 		if (_select_new && groups.size () > _groups.size ()) {
 			_shown      = groups.back ().id;
 			_select_new = false;
@@ -525,7 +540,7 @@ private:
 		_remove->SetEnabled (g != NULL);
 		_name->SetEnabled (g != NULL);
 		_color->SetEnabled (g != NULL);
-		if (!_name->TextView ()->IsFocus () || now || !g) {
+		if (!_name->TextView ()->IsFocus () || now || !g || _shown != before) {
 			const char* name = g ? g->name.c_str () : "";
 			if (strcmp (name, _name->Text ()) != 0) {
 				_name->SetText (name);

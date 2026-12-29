@@ -65,14 +65,6 @@ struct Import {
 static std::unique_ptr<Import> sImport; // while one runs
 static BFilePanel*             sPanel = NULL;
 
-static void
-ShowAlert (std::string const& text)
-{
-	BAlert* alert = new BAlert ("Import", text.c_str (), "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go (NULL); // doesn't hold up the app thread
-}
-
 /* ---- progress ------------------------------------------------------------------ */
 
 class ImportWindow : public BWindow
@@ -199,7 +191,7 @@ Place (Import& import)
 				} else {
 					track = NewMidiTrack (session, name);
 					if (!track) {
-						ShowAlert ("No track could be made for \"" + name + "\".");
+						Warn ("No track could be made for \"" + name + "\".");
 						continue;
 					}
 				}
@@ -224,7 +216,7 @@ Place (Import& import)
 			AudioTrackList made = session->new_audio_track (import.channels[i], 2, std::shared_ptr<RouteGroup> (), 1, name,
 			                                                PresentationInfo::max_order, Normal, true);
 			if (made.empty ()) {
-				ShowAlert ("No track could be made for \"" + name + "\".");
+				Warn ("No track could be made for \"" + name + "\".");
 				continue;
 			}
 			track = made.front ();
@@ -261,12 +253,12 @@ EndImport ()
 		expected += import->channels[i] + import->parts[i].size ();
 	}
 	if (import->status.cancel || import->status.sources.size () != expected) {
-		ShowAlert ("The files could not be imported. The disk may be full, or a file damaged.");
+		Warn ("The files could not be imported. The disk may be full, or a file damaged.");
 		return;
 	}
 	Place (*import);
 	if (!import->skipped.empty ()) {
-		ShowAlert ("These files were left out, as PowerDAW can't read them as audio or MIDI, or they are empty:\n" + import->skipped);
+		Warn ("These files were left out, as PowerDAW can't read them as audio or MIDI, or they are empty:\n" + import->skipped);
 	}
 }
 
@@ -287,7 +279,7 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 		return;
 	}
 	if (session->actively_recording ()) {
-		ShowAlert ("Stop recording before you import files.");
+		Warn ("Stop recording before you import files.");
 		return;
 	}
 	std::unique_ptr<Import> import (new Import);
@@ -321,7 +313,7 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 	}
 	if (files.empty ()) {
 		if (!import->skipped.empty ()) {
-			ShowAlert ("PowerDAW can't read this as audio or MIDI, or it is empty:\n" + import->skipped);
+			Warn ("PowerDAW can't read this as audio or MIDI, or it is empty:\n" + import->skipped);
 		}
 		return;
 	}
@@ -344,7 +336,7 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 		window->Lock ();
 		window->Quit ();
 		sImport.reset ();
-		ShowAlert ("The import could not be started.");
+		Warn ("The import could not be started.");
 	}
 }
 

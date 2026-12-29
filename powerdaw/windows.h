@@ -10,6 +10,8 @@
 #include <memory>
 #include <vector>
 
+#include "routing.h"
+
 namespace ARDOUR { class Session; class Route; }
 
 class BButton;
@@ -67,7 +69,7 @@ private:
 };
 
 /* Track ▸ Add audio track… / Add MIDI track… */
-class AddTrackWindow : public BWindow
+class AddTrackWindow : public BWindow, public SessionWindow
 {
 public:
 	AddTrackWindow (BWindow* parent, ARDOUR::Session*, bool midi);
@@ -89,6 +91,30 @@ class SettingsWindow : public BWindow
 public:
 	SettingsWindow ();
 	void MessageReceived (BMessage*) override;
+};
+
+/* Views that a window has replaced. A menu field's tracking thread needs the window's lock
+ * for a moment after a choice, and deleting the field waits for that thread: doing it while
+ * handling a message would lock up. Delete () them at the window's next tick instead. */
+class OldViews
+{
+public:
+	~OldViews () { Delete (); }
+	void Add (BView* v)
+	{
+		v->RemoveSelf ();
+		_views.push_back (v);
+	}
+	void Delete ()
+	{
+		for (BView* v : _views) {
+			delete v;
+		}
+		_views.clear ();
+	}
+
+private:
+	std::vector<BView*> _views;
 };
 
 class EditorWindow : public BWindow
@@ -125,34 +151,11 @@ private:
 	BView*           _header_group;
 	std::vector<TrackHeader*> _header_views;
 	std::vector<LaneHeader*>  _lane_views;
+	OldViews                  _old;
 	std::map<std::shared_ptr<ARDOUR::Route>, std::vector<std::shared_ptr<AutomationLane> > > _lanes; // the ones shown
 	RouteVector      _routes;
 	uint64           _region_signature;
 	int64            _last_pos = 0; // of the playhead
-};
-
-/* Views that a window has replaced. A menu field's tracking thread needs the window's lock
- * for a moment after a choice, and deleting the field waits for that thread: doing it while
- * handling a message would lock up. Delete () them at the window's next tick instead. */
-class OldViews
-{
-public:
-	~OldViews () { Delete (); }
-	void Add (BView* v)
-	{
-		v->RemoveSelf ();
-		_views.push_back (v);
-	}
-	void Delete ()
-	{
-		for (BView* v : _views) {
-			delete v;
-		}
-		_views.clear ();
-	}
-
-private:
-	std::vector<BView*> _views;
 };
 
 /* Window ▸ Mixer: one strip per track, then the master bus. */

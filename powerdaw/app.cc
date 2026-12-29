@@ -25,6 +25,8 @@
 #include <File.h>
 #include <FilePanel.h>
 #include <FindDirectory.h>
+#include <MediaRoster.h>
+#include <MessageRunner.h>
 #include <Path.h>
 
 #include <cstdlib>
@@ -58,13 +60,6 @@ static const char* kSettingsName = "PowerDAW_settings";
 
 /* ---- event loop -------------------------------------------------------- */
 
-namespace {
-struct QueuedCall {
-	PBD::EventLoop::InvalidationRecord* ir;
-	std::function<void()>               fn;
-};
-}
-
 bool
 BeEventLoop::call_slot (InvalidationRecord* ir, const std::function<void()>& f)
 {
@@ -79,36 +74,69 @@ BeEventLoop::call_slot (InvalidationRecord* ir, const std::function<void()>& f)
 		ir->ref ();
 		ir->event_loop = this;
 	}
-	/* shortcut: a BMessage allocates; fine for the non-realtime signals the UI
+	/* shortcut: this takes a lock and allocates; fine for the non-realtime signals the UI
 	 * connects to, use a lock-free ring if a realtime-thread signal is added */
-	BMessage msg (kMsgRunSlot);
-	msg.AddPointer ("req", new QueuedCall { ir, f });
-	if (be_app_messenger.SendMessage (&msg) != B_OK) {
-		if (ir) {
-			ir->unref ();
-		}
-		return false;
-	}
+	std::lock_guard<std::mutex> lm (_calls_lock);
+	_calls.push_back ({ ir, f });
+	Wake ();
 	return true;
 }
 
+/* One message for all calls that wait. It must not wait for room in the app's port: the app
+ * thread may be waiting for the caller's window. If there is none, the next message runs them. */
 void
-BeEventLoop::run (BMessage* msg)
+BeEventLoop::Wake ()
 {
-	QueuedCall* call = NULL;
-	if (msg->FindPointer ("req", (void**)&call) != B_OK || !call) {
-		return;
+	if (!_woken) {
+		BMessage wake (kMsgRunSlot);
+		_woken = be_app_messenger.SendMessage (&wake, (BHandler*)NULL, 0) == B_OK;
 	}
+}
+
+void
+BeEventLoop::run ()
+{
+	size_t count;
 	{
-		PBD::RWLock::ReaderLock lm (_lock);
-		if (!call->ir || call->ir->valid ()) {
-			call->fn ();
+		std::lock_guard<std::mutex> lm (_calls_lock);
+		_woken = false;
+		count  = _calls.size (); // not those that these make: other messages get their turn
+	}
+	while (count-- > 0) {
+		QueuedCall call;
+		{
+			std::lock_guard<std::mutex> lm (_calls_lock);
+			if (_calls.empty ()) {
+				break; // dropped by the last one
+			}
+			call = _calls.front ();
+			_calls.pop_front ();
+		}
+		{
+			PBD::RWLock::ReaderLock lm (_lock);
+			if (!call.ir || call.ir->valid ()) {
+				call.fn ();
+			}
+		}
+		if (call.ir) {
+			call.ir->unref ();
 		}
 	}
-	if (call->ir) {
-		call->ir->unref ();
+}
+
+void
+BeEventLoop::drop_calls ()
+{
+	std::deque<QueuedCall> dropped; // deleted without the lock
+	std::lock_guard<std::mutex> lm (_calls_lock);
+	for (auto it = _calls.begin (); it != _calls.end ();) {
+		if (it->ir) {
+			++it; // a signal's: it goes with its connection
+		} else {
+			dropped.push_back (*it);
+			it = _calls.erase (it);
+		}
 	}
-	delete call;
 }
 
 void
@@ -233,18 +261,22 @@ App::AddRecent (const std::string& folder)
 }
 
 void
-App::Alert (const char* text)
+Warn (std::string const& text, bool wait)
 {
-	BAlert* alert = new BAlert ("PowerDAW", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	BAlert* alert = new BAlert ("PowerDAW", text.c_str (), "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go (NULL);
+	wait ? (void)alert->Go () : (void)alert->Go (NULL);
 }
 
 void
 App::ArgvReceived (int32 argc, char** argv)
 {
 	if (argc > 1) {
+		/* relative to the folder it was typed in: this can be a running PowerDAW's */
 		BPath path (argv[argc - 1]);
+		if (argv[argc - 1][0] != '/' && CurrentMessage ()) {
+			path.SetTo (CurrentMessage ()->GetString ("cwd", "."), argv[argc - 1]);
+		}
 		std::string session = path.Path () ? path.Path () : argv[argc - 1];
 		if (_editor || _start) {
 			OpenSession (session);
@@ -276,7 +308,7 @@ void
 App::ReadyToRun ()
 {
 	if (!ARDOUR::init (true, LOCALEDIR, true)) {
-		Alert ("The audio engine could not be started.");
+		Warn ("The audio engine could not be started.");
 		Quit ();
 		return;
 	}
@@ -290,6 +322,10 @@ App::ReadyToRun ()
 	AudioEngine::create ();
 	ConnectLoading ();
 	StartAutosave ();
+	if (BMediaRoster* roster = BMediaRoster::Roster ()) {
+		roster->StartWatching (be_app_messenger, B_MEDIA_SERVER_QUIT);
+		roster->StartWatching (be_app_messenger, B_MEDIA_SERVER_STARTED);
+	}
 	/* peak files (waveforms) are only written when the front end asks, as the GTK one does */
 	AudioFileSource::set_build_peakfiles (true);
 	AudioFileSource::set_build_missing_peakfiles (true);
@@ -326,7 +362,7 @@ void
 App::AboutRequested ()
 {
 	BAboutWindow* about = new BAboutWindow ("PowerDAW", kSignature);
-	about->SetVersion ("0.1.0 (Ardour " VERSIONSTRING ")");
+	about->SetVersion ("0.1.1 (Ardour " VERSIONSTRING ")");
 	about->AddDescription ("A digital audio workstation for Renku OS, built on Ardour's engine. "
 	                       "PowerDAW is not affiliated with or endorsed by the Ardour project.");
 	/* AddCopyright () would add "All Rights Reserved", which the GPL contradicts */
@@ -336,6 +372,32 @@ App::AboutRequested ()
 	about->AddText ("Based on Ardour, by", ardour);
 	about->AddText ("Licence: GNU General Public License, version 2 or later.");
 	about->Show ();
+}
+
+/* The media server ended, or started anew: our node isn't connected to anything any more */
+void
+App::MediaServerChanged (uint32 what)
+{
+	AudioEngine* engine = AudioEngine::instance ();
+	if (!_session || !engine->current_backend () || engine->current_backend_name () != "Media Kit") {
+		return;
+	}
+	if (_session->exporting ()) { // which doesn't need it
+		BMessage again (what);
+		BMessageRunner::StartSending (be_app_messenger, &again, 500000, 1);
+		return;
+	}
+	const bool rolling = IsRolling (_session);
+	StopTransport (_session); // keeps what was recorded so far
+	if (rolling) {
+		Warn ("The system's media services were restarted, so PowerDAW stopped. What was recorded until then is kept.");
+	}
+	if (what == B_MEDIA_SERVER_STARTED) {
+		engine->stop ();
+		if (engine->start () != 0) {
+			Warn ("PowerDAW has no sound any more, as the system's media services were restarted. Save the session and open it again.");
+		}
+	}
 }
 
 bool
@@ -349,7 +411,7 @@ App::StartEngine (uint32 rate)
 	if (!engine->current_backend () || engine->current_backend_name () != backend) {
 		if (!engine->set_backend (backend, "ardour", "")) {
 			std::string text = "The audio backend \"" + backend + "\" isn't available.";
-			Alert (text.c_str ());
+			Warn (text);
 			return false;
 		}
 		const char* device = getenv ("ARDOUR_DEVICE");
@@ -366,7 +428,7 @@ App::StartEngine (uint32 rate)
 		std::cerr << "cannot set sample rate " << rate << std::endl;
 	}
 	if (engine->start () != 0) {
-		Alert ("The audio engine could not be started.");
+		Warn ("The audio engine could not be started.");
 		return false;
 	}
 	static bool plugins_listed = false;
@@ -375,7 +437,7 @@ App::StartEngine (uint32 rate)
 		 * LADSPA folders. New VST3 plugins are first tried in a program of their own,
 		 * which can crash or hang without us. The Add plugin window can do it again. */
 		PluginManager::instance ().enable_scan_timeout ();
-		PluginManager::instance ().refresh (false);
+		ScanPlugins ();
 		plugins_listed = true;
 	}
 	return true;
@@ -391,7 +453,7 @@ App::OpenSession (const std::string& path)
 		size_t const suffix = strlen (statefile_suffix);
 		if (path.size () <= suffix || path.compare (path.size () - suffix, std::string::npos, statefile_suffix) != 0) {
 			std::string text = "\"" + Glib::path_get_basename (path) + "\" isn't an Ardour session. Choose a session folder or a file ending in .ardour.";
-			Alert (text.c_str ());
+			Warn (text);
 			if (!_session) {
 				ShowStart ();
 			}
@@ -405,6 +467,9 @@ App::OpenSession (const std::string& path)
 	}
 	if (state.empty ()) {
 		state = Session::get_snapshot_from_instant (folder);
+		if (!Glib::file_test (Glib::build_filename (folder, state + statefile_suffix), Glib::FILE_TEST_EXISTS)) {
+			state.clear (); // renamed or deleted since
+		}
 	}
 	if (state.empty ()) {
 		state = PBD::basename_nosuffix (folder);
@@ -428,7 +493,7 @@ App::OpenSession (const std::string& path)
 	std::string  version;
 	if (!Glib::file_test (file, Glib::FILE_TEST_EXISTS) || Session::get_info_from_path (file, rate, format, version) != 0) {
 		std::string text = "\"" + folder + "\" isn't an Ardour session folder.";
-		Alert (text.c_str ());
+		Warn (text);
 		ShowStart ();
 		return;
 	}
@@ -446,7 +511,7 @@ App::OpenSession (const std::string& path)
 		std::cerr << "cannot load session" << std::endl;
 	}
 	if (!s) {
-		Alert ("The session could not be opened. The log has the details.");
+		Warn ("The session could not be opened. The log has the details.");
 		ShowStart ();
 		return;
 	}
@@ -464,7 +529,7 @@ App::CreateSession (const std::string& name, const std::string& parent, uint32 r
 	std::string folder = Glib::build_filename (parent, name);
 	if (Glib::file_test (folder, Glib::FILE_TEST_EXISTS)) {
 		std::string text = "There is already a session called \"" + name + "\" in that folder.";
-		Alert (text.c_str ());
+		Warn (text);
 		ShowStart ();
 		return;
 	}
@@ -484,7 +549,7 @@ App::CreateSession (const std::string& name, const std::string& parent, uint32 r
 		std::cerr << "cannot create session" << std::endl;
 	}
 	if (!s) {
-		Alert ("The session could not be created. The log has the details.");
+		Warn ("The session could not be created. The log has the details.");
 		ShowStart ();
 		return;
 	}
@@ -515,6 +580,13 @@ App::SessionMoved (const std::string& folder)
 {
 	_session_folder = folder;
 	AddRecent (folder);
+}
+
+void
+App::DispatchMessage (BMessage* msg, BHandler* handler)
+{
+	_loop.run (); // whichever message this is, see BeEventLoop::Wake
+	BApplication::DispatchMessage (msg, handler);
 }
 
 bool
@@ -561,6 +633,8 @@ App::CloseSession (bool ask)
 	_session_connections.drop_connections ();
 	WatchMarkers (NULL);
 	ClearClipboard ();
+	/* what the windows asked for while this closed them has pointers to the session */
+	_loop.drop_calls ();
 	delete _session;
 	_session = NULL;
 	_session_folder.clear ();
@@ -643,9 +717,13 @@ App::MessageReceived (BMessage* msg)
 			}
 			break;
 		}
-		case kMsgRunSlot:
-			_loop.run (msg);
+		case B_MEDIA_SERVER_QUIT:
+		case B_MEDIA_SERVER_STARTED:
+			MediaServerChanged (msg->what);
 			break;
+
+		case kMsgRunSlot:
+			break; // see DispatchMessage
 
 		case kMsgNewSession: {
 			NewSessionWindow* w = new NewSessionWindow ();
@@ -793,7 +871,6 @@ App::QuitRequested ()
 		_start = NULL;
 	}
 	SaveSettings ();
-	_engine_connections.drop_connections ();
 	AudioEngine::instance ()->stop ();
 	return true;
 }

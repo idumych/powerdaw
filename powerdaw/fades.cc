@@ -156,16 +156,11 @@ FadeLimit (std::shared_ptr<Region> const& reg, FadeEnd end, samplecnt_t length)
 /* How far the region's end lies over the end of another one, which the engine fades
  * out or in there; 0 if it doesn't, or if more than two regions meet. */
 static samplecnt_t
-CrossfadeLength (AudioPtr const& ar, FadeEnd end)
+CrossfadeLength (AudioPtr const& ar, FadeEnd end, RegionList const& regions)
 {
-	PlaylistPtr pl = ar->playlist ();
-	if (!pl) {
-		return 0;
-	}
 	samplepos_t                 a = ar->position_sample (), b = a + ar->length_samples ();
 	samplecnt_t                 found   = 0;
-	std::shared_ptr<RegionList> regions = pl->region_list ();
-	for (auto const& r : *regions) {
+	for (auto const& r : regions) {
 		samplepos_t from = r->position_sample (), to = from + r->length_samples ();
 		if (r == ar || r->muted () || (end == FadeIn ? from > a || to <= a : from >= b || to < b)) {
 			continue; // not at this end
@@ -205,10 +200,9 @@ Continuous (std::shared_ptr<Region> const& left, std::shared_ptr<Region> const& 
 }
 
 static bool
-IsContinuous (AudioPtr const& ar, FadeEnd end)
+IsContinuous (AudioPtr const& ar, FadeEnd end, RegionList const& regions)
 {
-	std::shared_ptr<RegionList> regions = ar->playlist ()->region_list ();
-	for (auto const& r : *regions) {
+	for (auto const& r : regions) {
 		if (end == FadeIn ? Continuous (r, ar) : Continuous (ar, r)) {
 			return true;
 		}
@@ -228,11 +222,11 @@ Edges (std::vector<PlaylistPtr> const& playlists)
 				if (!ar) {
 					continue;
 				}
-				samplecnt_t overlap = CrossfadeLength (ar, end), length = Length (ar, end);
+				samplecnt_t overlap = CrossfadeLength (ar, end, *regions), length = Length (ar, end);
 				bool        active  = IsActive (ar, end);
 				bool        minimal = length <= kMinimalFade;
 				out.push_back ({ ar, end, ar->source (0), end == FadeIn ? ar->start_sample () : SourceEnd (ar), overlap,
-				                 active && (minimal || length == overlap), !active && minimal && IsContinuous (ar, end) });
+				                 active && (minimal || length == overlap), !active && minimal && IsContinuous (ar, end, *regions) });
 			}
 		}
 	}
@@ -532,7 +526,7 @@ DrawFades (BView* view, std::shared_ptr<Region> const& reg, BRect r, BRect updat
 				view->FillShape (&shade);
 				view->SetDrawingMode (B_OP_COPY);
 			}
-			if (active && CrossfadeLength (ar, end) > 0) { // a crossfade: the other region's curve crosses it
+			if (active && ar->playlist () && CrossfadeLength (ar, end, *ar->playlist ()->region_list ()) > 0) { // a crossfade: the other region's curve crosses it
 				view->SetHighColor (255, 150, 90);
 				DrawCurve (view, CurvePoints (CurveOf (ar, end, true), box, from, to));
 			}

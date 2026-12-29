@@ -42,7 +42,7 @@ for tool in gcc g++; do
 			case \$a in -Wl,-rpath | -Wl,-rpath,* | -Wl,/*) ;; *) set -- "\$@" "\$a" ;; esac
 		done
 		exec "$TOOLS/generated/cross-tools-arm64/bin/$TARGET-$tool" --sysroot="$SYSROOT" "\$@" $headers \\
-			-ffile-prefix-map="$W/"= -B"$SYSROOT/develop/lib" -L"$SYSROOT/develop/lib" -L"$SYSROOT/lib" \\
+			-ffile-prefix-map="$HOME/"= -ffile-prefix-map="$W/"= -B"$SYSROOT/develop/lib" -L"$SYSROOT/develop/lib" -L"$SYSROOT/lib" \\
 			-Wl,-rpath-link="$DEPS/lib:$SYSROOT/lib" '-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:\$ORIGIN/../..' \\
 			-Wl,--push-state,--as-needed -lgcc_s -Wl,--pop-state
 	END

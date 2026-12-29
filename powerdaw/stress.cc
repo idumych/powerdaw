@@ -51,7 +51,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <set>
 #include <sstream>
+
+#include <glib/gstdio.h>
+#include <glibmm.h>
 
 #include "pbd/error.h"
 #include "pbd/receiver.h"
@@ -62,6 +66,8 @@
 #include "ardour/automation_control.h"
 #include "ardour/automation_list.h"
 #include "ardour/bundle.h"
+#include "ardour/file_source.h"
+#include "ardour/filename_extensions.h"
 #include "ardour/internal_send.h"
 #include "ardour/io.h"
 #include "ardour/location.h"
@@ -73,6 +79,7 @@
 #include "ardour/route.h"
 #include "ardour/route_group.h"
 #include "ardour/session.h"
+#include "ardour/session_playlists.h"
 #include "ardour/solo_isolate_control.h"
 #include "ardour/track.h"
 #include "ardour/vca.h"
@@ -374,7 +381,8 @@ Connect ()
 	Session* s = TheSession ();
 	if (Chance (25) && !s->actively_recording ()) {
 		std::vector<std::shared_ptr<Bundle>> fit;
-		for (auto const& b : *s->bundles ()) {
+		auto bundles = s->bundles (); // held: another thread can replace the list
+		for (auto const& b : *bundles) {
 			if (b->ports_are_outputs () && b->nchannels () == r->n_inputs ()) {
 				fit.push_back (b);
 			}
@@ -431,6 +439,67 @@ EditGroup ()
 }
 
 static void
+Check (bool ok, std::string const& what)
+{
+	if (!ok) {
+		fprintf (stderr, "STRESS ERROR: %s, change %d\n", what.c_str (), change.load ());
+		++errors;
+	}
+}
+
+/* no region reaches past the end of its file */
+static void
+RegionsFit ()
+{
+	for (RoutePtr const& r : Routes ([] (RoutePtr t) { return t->is_track () && !IsMidi (t); })) {
+		std::shared_ptr<Playlist> pl = std::dynamic_pointer_cast<Track> (r)->playlist ();
+		if (!pl || TheSession ()->actively_recording ()) {
+			continue;
+		}
+		std::shared_ptr<RegionList> regions = pl->region_list ();
+		for (auto const& reg : *regions) {
+			const samplecnt_t end = reg->start_sample () + reg->length_samples (), there = reg->source_length (0).samples ();
+			Check (end <= there, "region " + reg->name () + " needs " + std::to_string (end) + " samples of " + std::to_string (there));
+		}
+	}
+}
+
+/* A track's mute automation stays as it is when it follows a muted VCA, leaves it, and when
+ * that is undone. */
+static void
+MuteWithVca (RoutePtr r, std::shared_ptr<VCA> v)
+{
+	std::shared_ptr<AutomationList> list   = r->mute_control ()->alist ();
+	auto                            points = [&list] {
+		std::string out;
+		for (auto const* e : *list) {
+			out += std::to_string (e->when.samples ()) + " " + std::to_string (e->value) + ", ";
+		}
+		return out;
+	};
+	if (r->slaved_to (v) || list->writing ()) {
+		return;
+	}
+	if (list->empty ()) {
+		list->fast_simple_add (timepos_t (samplepos_t (0)), 0);
+		list->fast_simple_add (timepos_t (samplepos_t (48000)), 1);
+		list->fast_simple_add (timepos_t (samplepos_t (96000)), 0);
+	}
+	const std::string was = points ();
+	v->mute_control ()->set_value (1, PBD::Controllable::NoGroup);
+	AssignVcaStep (r, v, true);
+	Check (points () == was, "assigning a VCA changed mute automation");
+	AssignVcaStep (r, v, false);
+	Check (points () == was, "leaving a VCA changed mute automation");
+	TheSession ()->undo (1);
+	Check (points () == was, "undoing that changed mute automation");
+	TheSession ()->undo (1);
+	Check (!r->slaved_to (v), "undo didn't take the VCA away");
+	Check (points () == was, "undoing the VCA changed mute automation from " + was + "to " + points ());
+	v->mute_control ()->set_value (0, PBD::Controllable::NoGroup);
+}
+
+static void
 EditVca ()
 {
 	const VCAList                      all = TheSession ()->vca_manager ().vcas ();
@@ -445,7 +514,11 @@ EditVca ()
 	} else if (Chance (20)) {
 		SetAutomated (Chance (50) ? std::shared_ptr<AutomationControl> (v->mute_control ()) : v->solo_control (), Random (2));
 	} else if (RoutePtr r = Pick (Routes ())) {
-		AssignVcaStep (r, v, Chance (60));
+		if (Chance (30)) {
+			MuteWithVca (r, v);
+		} else {
+			AssignVcaStep (r, v, Chance (60));
+		}
 	}
 }
 
@@ -545,8 +618,13 @@ MoveSome ()
 		}))));
 	}
 	if (!regions.empty ()) {
-		MoveRegions (TheSession (), regions, to, std::max<samplepos_t> (-FirstPosition (regions), (Fraction () - .5) * 4 * TheSession ()->nominal_sample_rate ()),
-		             BMessenger (Window<EditorWindow> ()), 'Esel');
+		const size_t                  n       = Random (regions.size ());
+		const std::shared_ptr<Region> dragged = regions[n].region;
+		const samplepos_t             by      = std::max<samplepos_t> (-FirstPosition (regions), (Fraction () - .5) * 4 * TheSession ()->nominal_sample_rate ());
+		const samplepos_t             at      = dragged->position_sample () + by;
+		const bool                    stays   = to[n] == regions[n].track;
+		MoveRegions (TheSession (), regions, to, dragged, by, BMessenger (Window<EditorWindow> ()), 'Esel');
+		Check (!stays || llabs (dragged->position_sample () - at) < 200, "a region was dragged to another place"); // a tick or two
 	}
 }
 
@@ -657,6 +735,52 @@ ImportMidiFiles ()
 		}
 	}
 	ImportRefs (TheSession (), &refs, std::dynamic_pointer_cast<Track> (Pick (Routes (IsMidi))), Fraction () * 4 * TheSession ()->nominal_sample_rate ());
+}
+
+/* Clean-up must leave every file that a region on a track uses, or a snapshot names, and
+ * must move nothing while a snapshot can't be read. */
+static void
+CleanUp ()
+{
+	Session*              s = TheSession ();
+	std::set<std::string> needed;
+	StopTransport (s); // makes regions of what was recorded
+	s->playlists ()->foreach ([&] (std::shared_ptr<const Playlist> p) {
+		std::shared_ptr<RegionList> regions = const_cast<Playlist&> (*p).region_list ();
+		for (auto const& r : *regions) {
+			for (auto const& source : r->sources ()) {
+				std::shared_ptr<FileSource> f = std::dynamic_pointer_cast<FileSource> (source);
+				if (f && Glib::file_test (f->path (), Glib::FILE_TEST_EXISTS)) {
+					needed.insert (f->path ());
+				}
+			}
+		}
+	});
+	auto check = [] (bool ok, std::string const& what) { Check (ok, "clean-up " + what); };
+	const std::string damaged = Glib::build_filename (s->path (), std::string ("damaged") + statefile_suffix);
+	if (Chance (50)) {
+		Glib::file_set_contents (damaged, "<Session version=");
+		const int logged = errors;
+		CleanupReport report;
+		check (!MoveUnusedFiles (s, report) && report.paths.empty (), "went on with a damaged snapshot");
+		check (errors > logged, "didn't say why it stopped");
+		errors = logged; // that was wanted
+		g_unlink (damaged.c_str ());
+	}
+	CleanupReport report;
+	check (MoveUnusedFiles (s, report), "failed");
+	for (auto const& path : needed) {
+		check (Glib::file_test (path, Glib::FILE_TEST_EXISTS), "moved a file in use: " + path);
+	}
+	/* or the next take is lost */
+	for (RoutePtr const& r : Routes ([] (RoutePtr t) { return t->is_track (); })) {
+		std::set<std::shared_ptr<Source> > next;
+		std::dynamic_pointer_cast<Track> (r)->collect_write_sources (next);
+		for (auto const& source : next) {
+			check (s->source_by_id (source->id ()) != NULL, "forgot the next recording's file of " + r->name ());
+		}
+	}
+	s->save_state ("");
 }
 
 static void
@@ -838,9 +962,7 @@ static std::vector<Change> changes = {
 	{ "save as", 1, SaveCopy },
 	{ "clean up", 2, [] {
 		if (!TheSession ()->actively_recording ()) {
-			CleanupReport report;
-			MoveUnusedFiles (TheSession (), report);
-			TheSession ()->save_state ("");
+			CleanUp ();
 		}
 	} },
 	{ "export MIDI", 4, ExportMidiFile },
@@ -973,6 +1095,7 @@ Drive (void*)
 			}
 			const bigtime_t took = Do (c->name, [c] {
 				c->make ();
+				RegionsFit ();
 				ToneIsThere ();
 			});
 			snooze (1000 * Random (pause));

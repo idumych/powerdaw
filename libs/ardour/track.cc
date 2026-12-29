@@ -612,6 +612,17 @@ Track::steal_write_source_name()
 }
 
 void
+Track::collect_write_sources (std::set<std::shared_ptr<Source> >& to) const
+{
+	for (uint32_t n = 0; std::shared_ptr<Source> s = _disk_writer->audio_write_source (n); ++n) {
+		to.insert (s);
+	}
+	if (std::shared_ptr<Source> s = _disk_writer->midi_write_source ()) {
+		to.insert (s);
+	}
+}
+
+void
 Track::reset_write_sources (bool mark_write_complete)
 {
 	_disk_writer->reset_write_sources (mark_write_complete);

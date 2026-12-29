@@ -25,6 +25,8 @@ struct Bar {
 	Temporal::Beats from, next; // its start and the next one's
 };
 Bar BarAt (Temporal::Beats);
+/* that bar with the three after it */
+void FourBars (Temporal::Beats, Temporal::Beats& from, Temporal::Beats& to);
 /* and how long one beat of its time signature is */
 Temporal::Beats BeatAt (Temporal::Beats);
 

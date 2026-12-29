@@ -23,6 +23,7 @@
 
 #include <optional>
 #include <memory>
+#include <set>
 
 #include "pbd/enum_convert.h"
 
@@ -148,6 +149,8 @@ public:
 	void reset_last_capture_sources ();
 	std::string steal_write_source_name ();
 	void reset_write_sources (bool mark_write_complete);
+	/* the files that the next take will go into */
+	void collect_write_sources (std::set<std::shared_ptr<Source> >&) const;
 	float playback_buffer_load () const;
 	float capture_buffer_load () const;
 	int do_refill ();

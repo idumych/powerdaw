@@ -4,6 +4,7 @@
  */
 #include "tempo.h"
 #include "app.h"
+#include "routing.h"
 #include "snap.h"
 
 #include <Alert.h>
@@ -196,7 +197,7 @@ private:
 	mutable BString _text;
 };
 
-class TempoWindow : public BWindow
+class TempoWindow : public BWindow, public SessionWindow
 {
 public:
 	/* change: for the change at `at` or a new one there, else for what is in force */

@@ -10,7 +10,6 @@
 #include "fades.h"
 #include "midi.h"
 
-#include <Alert.h>
 #include <Button.h>
 #include <LayoutBuilder.h>
 #include <Menu.h>
@@ -22,6 +21,7 @@
 #include <Window.h>
 
 #include <algorithm>
+#include <set>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -68,14 +68,6 @@ enum {
 };
 
 static const float kLeastGain = -60, kMostGain = 40; // dB
-
-static void
-ShowAlert (std::string const& text, bool wait = false)
-{
-	BAlert* alert = new BAlert ("Region", text.c_str (), "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	wait ? (void)alert->Go () : (void)alert->Go (NULL); // the app thread doesn't wait
-}
 
 static RegionSelection
 OfType (RegionSelection const& selection, DataType type)
@@ -295,7 +287,7 @@ EndWork ()
 		TellSelect (work->tell, work->select, now);
 	}
 	if (work->failed && !work->stop) {
-		ShowAlert ("The region could not be processed, and nothing was changed. The disk may be full, or a file missing.");
+		Warn ("The region could not be processed, and nothing was changed. The disk may be full, or a file missing.");
 	}
 }
 
@@ -337,7 +329,7 @@ StartWork (Session* session, RegionSelection const& selection, std::unique_ptr<W
 		return;
 	}
 	if (session->actively_recording ()) {
-		ShowAlert ("Stop recording before you process regions."); // the progress window would block Stop
+		Warn ("Stop recording before you process regions."); // the progress window would block Stop
 		return;
 	}
 	work->finished = create_sem (0, "region work");
@@ -345,7 +337,7 @@ StartWork (Session* session, RegionSelection const& selection, std::unique_ptr<W
 	if (pthread_create_and_store ("region work", &sWork->thread, WorkThread, NULL) != 0) {
 		delete_sem (sWork->finished);
 		sWork.reset ();
-		ShowAlert ("The processing could not be started.");
+		Warn ("The processing could not be started.");
 		return;
 	}
 	/* no window that only flashes up */
@@ -463,7 +455,8 @@ static void
 EditNotes (Session* session, const char* name, RegionSelection const& selection,
            std::function<void (std::shared_ptr<MidiRegion> const&, MidiModel::NoteDiffCommand*, NoteItem const&)> change)
 {
-	bool begun = false;
+	bool              begun = false;
+	std::set<NotePtr> done; // two regions can show the same note
 	for (auto const& r : OfType (StillThere (selection), DataType::MIDI)) {
 		std::shared_ptr<MidiRegion> reg = std::dynamic_pointer_cast<MidiRegion> (r.region);
 		if (!reg->model ()) {
@@ -471,7 +464,9 @@ EditNotes (Session* session, const char* name, RegionSelection const& selection,
 		}
 		MidiModel::NoteDiffCommand* cmd = reg->model ()->new_note_diff_command (name);
 		for (auto const& n : RegionNotes (reg)) {
-			change (reg, cmd, n);
+			if (done.insert (n.note).second) {
+				change (reg, cmd, n);
+			}
 		}
 		if (cmd->changes ().empty ()) {
 			delete cmd;
@@ -533,7 +528,7 @@ Number (BTextControl* field, double& number)
 static void
 Refuse (BTextControl* field, const char* text)
 {
-	ShowAlert (text, true);
+	Warn (text, true);
 	field->MakeFocus (true);
 	field->TextView ()->SelectAll ();
 }

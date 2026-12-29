@@ -7,7 +7,6 @@
 #include "sidechain.h"
 #include "undo.h"
 
-#include <Alert.h>
 #include <Button.h>
 #include <LayoutBuilder.h>
 #include <MenuItem.h>
@@ -38,27 +37,6 @@ enum {
 typedef std::shared_ptr<Processor> ProcessorPtr;
 typedef std::weak_ptr<Processor>   WeakProcessor;
 typedef std::weak_ptr<Route>       WeakRoute;
-
-static std::vector<ProcessorPtr>
-VisibleProcessors (std::shared_ptr<Route> route)
-{
-	std::vector<ProcessorPtr> out;
-	route->foreach_processor ([&out] (std::weak_ptr<Processor> w) {
-		ProcessorPtr p = w.lock ();
-		if (p && p->display_to_user ()) {
-			out.push_back (p);
-		}
-	});
-	return out;
-}
-
-void
-Warn (const char* text)
-{
-	BAlert* alert = new BAlert ("PowerDAW", text, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go (NULL);
-}
 
 /* puts what in front of before, or last if before is gone */
 static void
@@ -181,10 +159,18 @@ public:
 			}
 			return;
 		}
+		const bool names = ++_syncs % 25 == 0; // now and then: finding a side chain's name takes longer
 		for (int32 i = 0; i < CountItems (); ++i) {
 			if (Item (i)->enabled != now[i]->enabled ()) {
 				Item (i)->enabled = !Item (i)->enabled;
 				InvalidateItem (i);
+			}
+			if (names) {
+				const std::string label = ProcessorItem::Label (now[i]);
+				if (label != Item (i)->Text ()) {
+					Item (i)->SetText (label.c_str ());
+					InvalidateItem (i);
+				}
 			}
 		}
 	}
@@ -393,6 +379,7 @@ private:
 	}
 
 	WeakRoute _route;
+	uint32    _syncs = 0;
 	int32     _drop; // where a dragged item would go, -1: nowhere
 };
 

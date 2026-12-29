@@ -123,8 +123,7 @@ public:
 		_start     = start;
 		_end       = end;
 		_notes     = RegionNotes (_region);
-		TempoMap::SharedPtr map = TempoMap::use ();
-		_origin = BarStart (map->bbt_at (_start).bars);
+		_origin    = BarAt (_start).from;
 
 		/* forget selected notes that are gone */
 		std::set<NotePtr> still;
@@ -144,8 +143,6 @@ public:
 	float ContentHeight () const { return 128 * kRowHeight; }
 	float VisibleWidth () const { return Bounds ().Width () - kKeysWidth; }
 	float VisibleHeight () const { return Bounds ().Height () - kRulerHeight; }
-	float ScrollX () const { return _sx; }
-	float ScrollY () const { return _sy; }
 	void  SetScroll (float x, float y)
 	{
 		if (x != _sx || y != _sy) {
@@ -210,8 +207,6 @@ public:
 	{
 		Edit ("delete notes", [] (MidiModel::NoteDiffCommand* cmd, NotePtr const& n) { cmd->remove (n); });
 	}
-
-	bool HasSelection () const { return !_selection.empty (); }
 
 	void Copy ()
 	{
@@ -613,8 +608,6 @@ private:
 		return std::min (127, std::max (0, 127 - (int)floorf ((y - kRulerHeight + _sy) / kRowHeight)));
 	}
 
-	static Beats BarStart (int bar) { return TempoMap::use ()->quarters_at (BBT_Argument (bar, 1, 0)); }
-
 	/* the grid line before b, or the nearest one; lines are counted from each bar's start */
 	Beats Snap (Beats b, bool nearest) const
 	{
@@ -625,8 +618,8 @@ private:
 	Beats Unit (Beats t) const
 	{
 		if (_grid == kBar) {
-			int bar = TempoMap::use ()->bbt_at (t).bars;
-			return BarStart (bar + 1) - BarStart (bar);
+			Bar bar = BarAt (t);
+			return bar.next - bar.from;
 		}
 		return Beats::ticks (_grid ? _grid : Beats::PPQN);
 	}
@@ -920,9 +913,8 @@ RollView::DrawGrid (BView* view, bool lines) const
 		view->SetFont (be_plain_font);
 		view->SetFontSize (be_plain_font->Size () * 0.85);
 	}
-	int bar = map->bbt_at (std::max (Beats (), BeatsAt (kKeysWidth))).bars;
-	for (Beats from = BarStart (bar); X (from) <= b.right; ++bar) {
-		Beats next = BarStart (bar + 1);
+	for (Bar bar = BarAt (std::max (Beats (), BeatsAt (kKeysWidth))); X (bar.from) <= b.right; bar = BarAt (bar.next + Beats::ticks (1))) {
+		const Beats from = bar.from, next = bar.next, beat = BeatAt (from);
 		if (lines) {
 			if (_grid > 0 && _grid * _ppt >= 5) {
 				view->SetHighColor (tint_color (base, 1.12));
@@ -930,13 +922,10 @@ RollView::DrawGrid (BView* view, bool lines) const
 					view->StrokeLine (BPoint (floorf (X (t)), b.top), BPoint (floorf (X (t)), b.bottom));
 				}
 			}
-			Beats second = map->quarters_at (BBT_Argument (bar, 2, 0));
-			if ((second - from).to_ticks () * _ppt >= 5) {
+			if (beat.to_ticks () * _ppt >= 5) {
 				view->SetHighColor (tint_color (base, 1.3));
-				int beats = map->metric_at (from).meter ().divisions_per_bar ();
-				for (int beat = 2; beat <= beats; ++beat) {
-					float x = floorf (X (map->quarters_at (BBT_Argument (bar, beat, 0))));
-					view->StrokeLine (BPoint (x, b.top), BPoint (x, b.bottom));
+				for (Beats t = from + beat; t < next; t += beat) {
+					view->StrokeLine (BPoint (floorf (X (t)), b.top), BPoint (floorf (X (t)), b.bottom));
 				}
 			}
 			view->SetHighColor (tint_color (base, 1.7));
@@ -944,11 +933,10 @@ RollView::DrawGrid (BView* view, bool lines) const
 		} else if (X (from) - labels >= 34) {
 			labels = floorf (X (from));
 			BString text;
-			text << bar;
+			text << bar.number;
 			view->StrokeLine (BPoint (labels, kRulerHeight - 9), BPoint (labels, kRulerHeight - 1));
 			view->DrawString (text, BPoint (labels + 4, kRulerHeight - 6));
 		}
-		from = next;
 	}
 }
 

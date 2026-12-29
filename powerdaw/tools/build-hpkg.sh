@@ -13,8 +13,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
-VERSION=0.1.0
-REVISION=6
+VERSION=0.1.1
+REVISION=1
 ARCH=$(getarch)
 OUT="$ROOT/powerdaw-$VERSION-$REVISION-$ARCH.hpkg"
 STAGE="$ROOT/build/hpkg-stage"

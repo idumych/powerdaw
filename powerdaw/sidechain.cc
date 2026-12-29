@@ -48,7 +48,8 @@ Feeds (InsertPtr insert)
 	if (!input) {
 		return out;
 	}
-	for (RoutePtr const& r : *insert->session ().get_routes ()) {
+	auto routes = insert->session ().get_routes (); // held: another thread can replace the list
+	for (RoutePtr const& r : *routes) {
 		r->foreach_processor ([&] (std::weak_ptr<Processor> w) {
 			SendPtr send = PortSend (w.lock ());
 			if (send && send->output () && send->output ()->connected_to (input)) {
@@ -205,7 +206,8 @@ SideChainTarget (std::shared_ptr<Processor> p)
 	if (!send || !send->output ()) {
 		return out;
 	}
-	for (RoutePtr const& r : *send->session ().get_routes ()) {
+	auto routes = send->session ().get_routes (); // held: another thread can replace the list
+	for (RoutePtr const& r : *routes) {
 		r->foreach_processor ([&] (std::weak_ptr<Processor> w) {
 			InsertPtr insert = std::dynamic_pointer_cast<PluginInsert> (w.lock ());
 			if (insert && insert->sidechain_input () && send->output ()->connected_to (insert->sidechain_input ())) {

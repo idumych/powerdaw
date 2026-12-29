@@ -3,6 +3,7 @@
  * timeline. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "midi.h"
+#include "snap.h"
 
 #include <View.h>
 
@@ -119,10 +120,9 @@ CreateMidiRegion (Session* session, std::shared_ptr<Track> track, samplepos_t at
 	if (!pl || track->data_type () != DataType::MIDI) {
 		return;
 	}
-	TempoMap::SharedPtr map   = TempoMap::fetch ();
-	int                 bar   = map->bbt_at (timepos_t (at)).bars;
-	Beats               start = map->quarters_at (BBT_Argument (bar, 1, 0));
-	Beats               end   = map->quarters_at (BBT_Argument (bar + 4, 1, 0));
+	TempoMap::fetch ();
+	Beats start, end;
+	FourBars (timepos_t (at).beats (), start, end);
 
 	std::shared_ptr<RegionList> regions = pl->region_list ();
 	for (auto const& r : *regions) {

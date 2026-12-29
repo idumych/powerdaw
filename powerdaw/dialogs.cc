@@ -332,10 +332,12 @@ AddTrackWindow::MessageReceived (BMessage* msg)
 			int         inputs  = (_channels && _channels->Menu ()->IndexOf (_channels->Menu ()->FindMarked ()) == 1) ? 2 : 1;
 			Session*    session = _session;
 			if (_midi) {
-				int32         chosen = _instrument->Menu ()->FindMarked ()->Message ()->GetInt32 ("index", -1);
-				PluginInfoPtr instrument; // none: MIDI out only
-				if (chosen >= 0) {
-					instrument = KnownPlugins (true)[chosen];
+				const std::string chosen = _instrument->Menu ()->FindMarked ()->Message ()->GetString ("plugin", "");
+				PluginInfoPtr     instrument; // none: MIDI out only
+				for (PluginInfoPtr const& p : KnownPlugins (true)) {
+					if (p->unique_id == chosen) {
+						instrument = p;
+					}
 				}
 				RunInApp ([=] {
 					session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true,

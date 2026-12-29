@@ -884,6 +884,8 @@ VST3Plugin::load_preset (PresetRecord r)
 		return false;
 	}
 
+	/* before the process lock: the view's thread can have this one and wait for the other */
+	std::shared_ptr<void> view_lock (_plug->view_lock ? _plug->view_lock () : NULL);
 	if (tmp[0] == "VST3-P") {
 		PBD::Mutex::Lock lx (_plug->process_lock ());
 		PBD::Unwinder<bool> uw (_plug->component_is_synced (), true);
@@ -2188,8 +2190,11 @@ VST3PI::set_program (int pgm, int32 sample_off)
 	/* must not be called concurrently with processing */
 	int32 index;
 	_input_param_changes.addParameterData (id, index)->addPoint (sample_off, value, index);
-	std::shared_ptr<void> lock (view_lock ? view_lock () : NULL);
-	_controller->setParamNormalized (id, value);
+	if (_view && AudioEngine::instance ()->in_process_thread ()) {
+		_program_for_view = value; // only the view's thread may tell it, and we can't wait for that
+	} else {
+		_controller->setParamNormalized (id, value);
+	}
 
 #if 0
 	update_shadow_data ();
@@ -2239,9 +2244,19 @@ VST3PI::update_shadow_data ()
 }
 
 void
+VST3PI::tell_program ()
+{
+	const float program = _program_for_view.exchange (-1);
+	if (program >= 0) {
+		_controller->setParamNormalized (_program_change_port.id, program);
+	}
+}
+
+void
 VST3PI::update_contoller_param ()
 {
 	/* GUI thread */
+	tell_program ();
 	FUnknownPtr<Vst::IEditControllerHostEditing> host_editing (_controller);
 
 	std::map<uint32_t, Vst::ParamID>::const_iterator i;
@@ -3469,6 +3484,7 @@ VST3PI::close_view ()
 	if (!_view) {
 		return;
 	}
+	tell_program ();
 	_view->removed ();
 	_view->setFrame (0);
 	_view->release ();

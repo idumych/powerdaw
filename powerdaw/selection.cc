@@ -9,6 +9,8 @@
 #include <Message.h>
 
 #include <algorithm>
+#include <map>
+#include <set>
 
 #include "ardour/playlist.h"
 #include "ardour/region.h"
@@ -30,10 +32,18 @@ IsIn (RegionSelection const& selection, RegionPtr const& region)
 RegionSelection
 StillThere (RegionSelection const& selection)
 {
-	RegionSelection out;
+	RegionSelection                        out;
+	std::map<TrackPtr, std::set<RegionPtr> > on; // region_list () copies: once for each track
 	for (auto const& r : selection) {
-		std::shared_ptr<RegionList> regions = r.track->playlist () ? r.track->playlist ()->region_list () : NULL;
-		if (regions && std::find (regions->begin (), regions->end (), r.region) != regions->end ()) {
+		auto it = on.find (r.track);
+		if (it == on.end ()) {
+			it = on.insert ({ r.track, {} }).first;
+			if (r.track->playlist ()) {
+				std::shared_ptr<RegionList> regions = r.track->playlist ()->region_list ();
+				it->second.insert (regions->begin (), regions->end ());
+			}
+		}
+		if (it->second.count (r.region)) {
 			out.push_back (r);
 		}
 	}
@@ -90,7 +100,7 @@ IsHiddenByOther (RegionPtr const& reg, RegionSelection const& these)
 }
 
 void
-MoveRegions (Session* session, RegionSelection const& selection, std::vector<TrackPtr> const& to, samplepos_t by, BMessenger done, uint32 what)
+MoveRegions (Session* session, RegionSelection const& selection, std::vector<TrackPtr> const& to, RegionPtr const& dragged, samplepos_t by, BMessenger done, uint32 what)
 {
 	struct Move {
 		RegionPtr   from, to; // the same one, or a copy for another track
@@ -99,8 +109,12 @@ MoveRegions (Session* session, RegionSelection const& selection, std::vector<Tra
 	std::vector<Move>        moves;
 	std::vector<PlaylistPtr> playlists;
 	bool                     copied = false;
+	std::set<RegionPtr>      there;
+	for (auto const& r : StillThere (selection)) {
+		there.insert (r.region);
+	}
 	for (size_t i = 0; i < selection.size (); ++i) {
-		if (StillThere ({ selection[i] }).empty () || !to[i]->playlist ()) {
+		if (!there.count (selection[i].region) || !to[i]->playlist ()) {
 			continue;
 		}
 		Move m { selection[i].region, selection[i].region, selection[i].track->playlist (), to[i]->playlist () };
@@ -120,17 +134,12 @@ MoveRegions (Session* session, RegionSelection const& selection, std::vector<Tra
 	std::stable_sort (moves.begin (), moves.end (), [] (Move const& x, Move const& y) { return x.from->layer () < y.from->layer (); });
 	EditPlaylists (session, moves.size () > 1 ? "move regions" : "move region", playlists, [&] {
 		RegionSelection stay;
-		Temporal::Beats beats; // the same for all MIDI regions, so that they stay in step to the tick
-		bool            known = false;
+		/* the same for all MIDI regions, so that they stay in step to the tick */
+		const Temporal::Beats beats = timepos_t (dragged->position_sample () + by).beats () - dragged->position ().beats ();
 		for (auto const& m : moves) {
 			timepos_t at (m.from->position_sample () + by);
 			if (m.from->data_type () == DataType::MIDI) {
-				Temporal::Beats was = m.from->position ().beats ();
-				if (!known) {
-					beats = at.beats () - was;
-					known = true;
-				}
-				at = timepos_t (std::max (Temporal::Beats (), was + beats));
+				at = timepos_t (std::max (Temporal::Beats (), m.from->position ().beats () + beats));
 			}
 			if (m.a == m.b) {
 				m.from->set_position (at);

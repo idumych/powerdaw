@@ -9,6 +9,8 @@
 #include <Rect.h>
 #include <String.h>
 
+#include <mutex>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -42,29 +44,42 @@ enum {
 	kMsgSaveMidi       = 'Nmid', // "directory", "name": of the MIDI file to write
 	kMsgAutosave       = 'Nasv',
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
-	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
+	kMsgRunSlot        = 'Rslt', // there are calls to run
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed
 	kMsgRoutesChanged  = 'Srts', // to windows: tracks added or removed
 	kMsgWindowClosed   = 'Wcls', // "which": 'edit' or 'mixr'
 };
 
 /* PBD::EventLoop on the BApplication's thread: libardour signals connected with
- * this loop arrive as kMsgRunSlot messages and run on the app thread. */
+ * this loop run on the app thread, before its next message. */
 class BeEventLoop : public PBD::EventLoop
 {
 public:
 	BeEventLoop () : PBD::EventLoop ("gui") {}
 	bool call_slot (InvalidationRecord*, const std::function<void()>&) override;
 	PBD::RWLock& slot_invalidation_rwlock () override { return _lock; }
-	void run (BMessage*);
+	void run ();
+	void drop_calls (); // those of RunInApp ()
 
 private:
-	PBD::RWLock _lock;
+	struct QueuedCall {
+		InvalidationRecord*   ir;
+		std::function<void()> fn;
+	};
+	void Wake (); // with _calls_lock
+
+	PBD::RWLock            _lock;
+	std::mutex             _calls_lock;
+	std::deque<QueuedCall> _calls;
+	bool                   _woken = false; // a kMsgRunSlot is on its way
 };
 
 /* Run f on the app thread, the only thread that talks to the session
  * (it owns the SessionEvent pool that requests need). Safe from any thread. */
 void RunInApp (std::function<void()> f);
+
+/* Shows a warning; doesn't wait until it is read unless told to (not on the app thread). */
+void Warn (std::string const& text, bool wait = false);
 
 class App : public BApplication
 {
@@ -75,6 +90,7 @@ public:
 	void ReadyToRun () override;
 	void ArgvReceived (int32 argc, char** argv) override;
 	void RefsReceived (BMessage*) override;
+	void DispatchMessage (BMessage*, BHandler*) override;
 	void MessageReceived (BMessage*) override;
 	void AboutRequested () override;
 	bool QuitRequested () override;
@@ -106,13 +122,12 @@ private:
 	void AddRecent (const std::string& folder);
 	void LoadSettings ();
 	void SaveSettings ();
-	void Alert (const char* text);
+	void MediaServerChanged (uint32 what);
 
 	BeEventLoop       _loop;
 	ARDOUR::Session*  _session;
 	std::string       _session_folder;
 	PBD::ScopedConnectionList _session_connections;
-	PBD::ScopedConnectionList _engine_connections;
 
 	StartWindow*  _start;
 	EditorWindow* _editor;

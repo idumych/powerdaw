@@ -102,7 +102,8 @@ OwnerOf (ControlPtr c)
 {
 	Session* session = App::Get ()->Session ();
 	if (c && session) {
-		for (auto const& r : *session->get_routes ()) {
+		auto routes = session->get_routes (); // held: another thread can replace the list
+		for (auto const& r : *routes) {
 			if (r->automation_control_recurse (c->id ()) == c) {
 				return r;
 			}
@@ -126,8 +127,8 @@ FindControl (std::weak_ptr<Stripable> owner, PBD::ID const& id)
 
 /* ---- adding, removing, moving --------------------------------------------------- */
 
-static ProcessorVector
-Visible (RoutePtr route)
+ProcessorVector
+VisibleProcessors (RoutePtr route)
 {
 	ProcessorVector out;
 	route->foreach_processor ([&out] (std::weak_ptr<Processor> w) {
@@ -143,7 +144,7 @@ static Order
 VisibleIDs (RoutePtr route)
 {
 	Order out;
-	for (ProcessorPtr const& p : Visible (route)) {
+	for (ProcessorPtr const& p : VisibleProcessors (route)) {
 		out.push_back (p->id ());
 	}
 	return out;
@@ -166,10 +167,10 @@ Next (RoutePtr route, PBD::ID const& id, Order const& order)
 static bool
 Reorder (RoutePtr route, ProcessorPtr p, ProcessorPtr before)
 {
-	ProcessorVector order = Visible (route);
+	ProcessorVector order = VisibleProcessors (route);
 	order.erase (std::remove (order.begin (), order.end (), p), order.end ());
 	order.insert (std::find (order.begin (), order.end (), before), p);
-	if (order == Visible (route)) {
+	if (order == VisibleProcessors (route)) {
 		return true;
 	}
 	if (route->reorder_processors (Route::ProcessorList (order.begin (), order.end ())) != 0) {
@@ -177,7 +178,7 @@ Reorder (RoutePtr route, ProcessorPtr p, ProcessorPtr before)
 	}
 	/* The engine does it in its next cycle. Wait for that: the next step has to find it
 	 * done, and a plugin removed before it would come back with the queued order. */
-	for (int i = 0; i < 500 && route->session ().engine ().running () && Visible (route) != order; ++i) {
+	for (int i = 0; i < 500 && route->session ().engine ().running () && VisibleProcessors (route) != order; ++i) {
 		snooze (2000);
 	}
 	return true;

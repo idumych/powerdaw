@@ -412,6 +412,9 @@ int
 ExportHandler::post_process ()
 {
 	if (graph_builder->post_process ()) {
+		/* once: a second wakeup, in the next cycle, could wait for the timespan thread
+		 * while that waits for the export status, which our caller has locked */
+		post_processing = false;
 		finish_timespan ();
 		export_status->active_job = ExportStatus::Exporting;
 	} else {

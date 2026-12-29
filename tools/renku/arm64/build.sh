@@ -86,4 +86,10 @@ printf '#include "ardour/revision.h"\nnamespace ARDOUR { const char* revision = 
 export CXXFLAGS="-I$DEPS/include" CFLAGS="-I$DEPS/include"
 export LINKFLAGS="-L$DEPS/lib" JOBS
 export CONFIGURE_ARGS=--dist-target=aarch64 # NEON
-exec sh "$ROOT/powerdaw/tools/build-hpkg.sh"
+sh "$ROOT/powerdaw/tools/build-hpkg.sh"
+
+# Nothing in it may tell whose computer it was built on
+if grep -rlaF "$HOME/" "$ROOT/build/hpkg"; then
+	echo "build: the files above contain $HOME: don't publish this package" >&2
+	exit 1
+fi

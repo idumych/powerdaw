@@ -34,10 +34,10 @@ ARDOUR::samplepos_t FirstPosition (RegionSelection const&);
 /* sends `done` a message `what` with the "id" of every region: the editor selects them */
 void TellSelect (BMessenger done, uint32 what, std::vector<std::shared_ptr<ARDOUR::Region> > const&);
 
-/* Moves the regions by the same time. to: the track for each of them, its own or another
+/* Moves the regions by the same time, that of `dragged` in beats if they are MIDI. to: the track for each of them, its own or another
  * one of its type. Tells `done` if that made new regions. */
 void MoveRegions (ARDOUR::Session*, RegionSelection const&, std::vector<std::shared_ptr<ARDOUR::Track> > const& to,
-                  ARDOUR::samplepos_t by, BMessenger done, uint32 what);
+                  std::shared_ptr<ARDOUR::Region> const& dragged, ARDOUR::samplepos_t by, BMessenger done, uint32 what);
 
 void DeleteRegions (ARDOUR::Session*, RegionSelection const&, const char* name);
 

@@ -178,6 +178,8 @@ public:
 				RunInApp ([me, device] {
 					if (App::Get ()->Session () && ControlProtocolManager::instance ().user_activate (device) != 0) {
 						Warn (("\"" + device.device_name + "\" could not be started.").c_str ());
+					} else if (App::Get ()->Session ()) {
+						App::Get ()->Session ()->set_dirty (); // the session keeps it
 					}
 					SendState (me);
 				});
@@ -186,6 +188,7 @@ public:
 				RunInApp ([me, device] {
 					if (App::Get ()->Session ()) {
 						ControlProtocolManager::instance ().user_deactivate (device);
+						App::Get ()->Session ()->set_dirty ();
 					}
 					SendState (me);
 				});

@@ -13,6 +13,9 @@
 
 namespace ARDOUR { class AutomationControl; class InternalSend; class PluginInsert; class Processor; class Route; class Send; class Stripable; class Track; class Variant; }
 
+/* the ones a strip lists, in signal order */
+std::vector<std::shared_ptr<ARDOUR::Processor> > VisibleProcessors (std::shared_ptr<ARDOUR::Route>);
+
 /* All on the app thread. Each makes one step in the session's undo history, between the
  * region edits. The steps last until the session is closed: they aren't saved with it. */
 

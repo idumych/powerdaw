@@ -2698,6 +2698,11 @@ Playlist::relayer ()
 			}
 		}
 
+		/* the app can move a region while the butler adds a new recording to its playlist;
+		 * that move sorts the layers again */
+		start_division = std::max (0, std::min (start_division, divisions - 1));
+		end_division   = std::max (start_division, std::min (end_division, divisions - 1));
+
 		assert (divisions == 0 || end_division < divisions);
 		assert (start_division >= 0 && end_division >= start_division);
 

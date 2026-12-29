@@ -93,7 +93,6 @@ enum {
 	kMsgTrackLane  = 'Klan',
 	kMsgAddLane    = 'Klad', // "index"
 	kMsgRemoveLane = 'Klrm', // "index", "lane"
-	kMsgScroll     = 'Hscr',
 	kMsgUndo       = 'Eund',
 	kMsgRedo       = 'Ered',
 	kMsgSplit      = 'Espl',
@@ -472,7 +471,7 @@ public:
 		std::shared_ptr<Track> first;
 		for (size_t i = 0; i < _routes.size (); ++i) {
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
-			if (t && t->data_type () == DataType::MIDI && (!first || (int)i == _row)) {
+			if (t && t->data_type () == DataType::MIDI && (!first || t == _clicked.lock ())) {
 				first = t;
 			}
 		}
@@ -481,7 +480,8 @@ public:
 	/* the track last clicked, or NULL */
 	std::shared_ptr<Track> ClickedTrack () const
 	{
-		return _row >= 0 && _row < (int)_routes.size () ? std::dynamic_pointer_cast<Track> (_routes[_row]) : NULL;
+		std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_clicked.lock ());
+		return t && RowOf (t) >= 0 ? t : NULL;
 	}
 	void ClearSelection ()
 	{
@@ -673,7 +673,7 @@ public:
 			if (t && t->playlist ()) {
 				std::shared_ptr<RegionList> regions = t->playlist ()->region_list ();
 				for (auto const& reg : *regions) {
-					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + reg->layer () * 13 + NotesSignature (reg) + FadeSignature (reg) + GainSignature (reg);
+					sig = sig * 31 + (addr_t)reg.get () + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + reg->layer () * 13 + NotesSignature (reg) + FadeSignature (reg) + GainSignature (reg);
 				}
 			}
 		}
@@ -835,8 +835,9 @@ public:
 	/* a region's box in the row starting at y */
 	BRect RegionFrame (std::shared_ptr<Region> const& reg, float y) const
 	{
-		return BRect (X (reg->position_sample ()), y + 3,
-		              X (reg->position_sample () + reg->length_samples ()) - 1, y + kRowHeight - 5);
+		const float left = X (reg->position_sample ());
+		return BRect (left, y + 3, // a short one too, or it is neither seen nor selected
+		              std::max (left, X (reg->position_sample () + reg->length_samples ()) - 1), y + kRowHeight - 5);
 	}
 
 	/* the fade handle under a point of a region */
@@ -932,12 +933,12 @@ public:
 			return; // the selected region stays, to split it there
 		}
 		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
-			_row = RowAt (where.y);
+			_clicked = _routes[RowAt (where.y)];
 		}
 		if (where.y >= kRulerHeight && RowAt (where.y) >= 0 && (modifiers () & B_COMMAND_KEY)) {
 			ClearSelection ();
 			_area_drag = true;
-			_area_row  = _row;
+			_area_row  = RowAt (where.y);
 			_area_from = Snapped (Sample (where.x));
 			_drag_from = where.x;
 			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
@@ -1000,7 +1001,7 @@ public:
 			ClearSelection ();
 		}
 		if (clicks == 2 && !shift && !lane && where.y >= kRulerHeight && RowAt (where.y) >= 0) {
-			std::shared_ptr<Track> to      = std::dynamic_pointer_cast<Track> (_routes[_row]);
+			std::shared_ptr<Track> to      = ClickedTrack ();
 			samplepos_t            at      = Sample (where.x);
 			ARDOUR::Session*       session = _session;
 			if (to && to->data_type () == DataType::MIDI) {
@@ -1208,7 +1209,7 @@ public:
 				tracks.push_back (std::dynamic_pointer_cast<Track> (_routes[RowOf (r.track) + down]));
 			}
 			BMessenger me (this);
-			RunInApp ([session, moved, tracks, by, me] { MoveRegions (session, moved, tracks, by, me, kMsgSelect); });
+			RunInApp ([session, moved, tracks, reg, by, me] { MoveRegions (session, moved, tracks, reg, by, me, kMsgSelect); });
 			return;
 		}
 		if (by == 0) {
@@ -1375,7 +1376,7 @@ private:
 	int                     _drag_row  = 0;
 	FadeEnd                 _fade      = FadeNone; // the one being dragged
 	samplecnt_t             _fade_length = 0;
-	int                     _row       = -1; // the last one clicked
+	std::weak_ptr<Route>    _clicked; // the track or bus last clicked
 	bool                    _edge_cursor = false;
 	float                   _drag_from = 0;
 	float                   _drag_dx   = 0;
@@ -1556,8 +1557,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 			.End ()
 		.End ();
 
-	BMessage frame;
-	BRect    saved;
+	BRect saved;
 	if (App::Get ()->Settings ().FindRect ("editor_frame", &saved) == B_OK) {
 		MoveTo (saved.LeftTop ());
 		ResizeTo (saved.Width (), saved.Height ());
@@ -1600,8 +1600,7 @@ EditorWindow::RebuildTracks ()
 	}
 	_header_views.clear ();
 	for (LaneHeader* h : _lane_views) {
-		h->RemoveSelf ();
-		delete h;
+		_old.Add (h);
 	}
 	_lane_views.clear ();
 	_routes = SortedRoutes (_session, true);
@@ -1669,6 +1668,7 @@ void
 EditorWindow::Pulse ()
 {
 	Temporal::TempoMap::fetch ();
+	_old.Delete ();
 
 	if (SortedRoutes (_session, true) != _routes) {
 		RebuildTracks ();

@@ -19,6 +19,7 @@
 #ifndef _ardour_vst3_plugin_h_
 #define _ardour_vst3_plugin_h_
 
+#include <atomic>
 #include <map>
 #include <set>
 #include <vector>
@@ -102,6 +103,7 @@ public:
 
 	std::function<std::shared_ptr<void> ()> view_lock;
 	void       update_contoller_param ();
+	void       tell_program ();
 	PBD::Signal<void(int, int)> OnResizeView;
 
 	tresult PLUGIN_API queryInterface (const TUID _iid, void** obj) SMTG_OVERRIDE;
@@ -319,6 +321,7 @@ private:
 
 	uint32_t                         _port_id_bypass;
 	Vst::ParameterInfo               _program_change_port;
+	std::atomic<float>               _program_for_view { -1 }; // to tell the controller; -1: none
 	std::vector<Param>               _ctrl_params;
 	std::map<Vst::ParamID, uint32_t> _ctrl_id_index;
 	std::map<uint32_t, Vst::ParamID> _ctrl_index_id;

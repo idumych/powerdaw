@@ -73,8 +73,35 @@ namespace {
 struct Assignment {
 	std::vector<std::weak_ptr<VCA> > vcas;
 	std::shared_ptr<XMLNode>         gain; // with what each fader was when it was assigned
-	std::shared_ptr<XMLNode>         automation;
+	std::vector<std::shared_ptr<XMLNode> > automation; // of Lists ()
 };
+}
+
+/* the automation that the engine changes with the VCA's values */
+static std::vector<std::shared_ptr<AutomationList> >
+Lists (RoutePtr route)
+{
+	return { route->gain_control ()->alist (), route->mute_control ()->alist (), route->solo_control ()->alist () };
+}
+
+static std::vector<std::shared_ptr<XMLNode> >
+StatesOf (std::vector<std::shared_ptr<AutomationList> > const& lists)
+{
+	std::vector<std::shared_ptr<XMLNode> > out;
+	for (auto const& l : lists) {
+		out.emplace_back (l ? &l->get_state () : NULL);
+	}
+	return out;
+}
+
+static void
+Restore (std::vector<std::shared_ptr<AutomationList> > const& lists, std::vector<std::shared_ptr<XMLNode> > const& states)
+{
+	for (size_t i = 0; i < lists.size (); ++i) {
+		if (lists[i] && states[i]) {
+			lists[i]->set_state (*states[i], PBD::Stateful::current_state_version);
+		}
+	}
 }
 
 static Assignment
@@ -85,7 +112,7 @@ Assigned (RoutePtr route)
 		out.vcas.push_back (v);
 	}
 	out.gain.reset (&route->gain_control ()->get_state ());
-	out.automation.reset (&route->gain_control ()->alist ()->get_state ());
+	out.automation = StatesOf (Lists (route));
 	return out;
 }
 
@@ -94,9 +121,10 @@ Assigned (RoutePtr route)
 static void
 Unassign (RoutePtr route, VcaPtr vca)
 {
-	std::shared_ptr<AutomationList> list = route->gain_control ()->alist ();
-	if (!list->empty ()) {
-		list->clear ();
+	for (auto const& list : Lists (route)) {
+		if (list && !list->empty ()) {
+			list->clear ();
+		}
 	}
 	route->unassign (vca);
 }
@@ -109,7 +137,7 @@ Assign (RoutePtr route, Assignment const& to)
 		Unassign (route, v);
 	}
 	gain->set_state (*to.gain, PBD::Stateful::current_state_version);
-	gain->alist ()->set_state (*to.automation, PBD::Stateful::current_state_version);
+	Restore (Lists (route), to.automation);
 	for (auto const& w : to.vcas) {
 		if (VcaPtr v = w.lock ()) {
 			route->assign (v);
@@ -122,12 +150,12 @@ Assign (RoutePtr route, Assignment const& to)
 static void
 Leave (RoutePtr route, VcaPtr vca)
 {
-	std::shared_ptr<GainControl>   gain       = route->gain_control ();
-	const std::shared_ptr<XMLNode> automation (&gain->alist ()->get_state ());
-	const double                   was        = gain->get_masters_value ();
+	std::shared_ptr<GainControl> gain       = route->gain_control ();
+	const auto                   automation = StatesOf (Lists (route));
+	const double                 was        = gain->get_masters_value ();
 	Unassign (route, vca);
 	const double is = gain->get_masters_value ();
-	gain->alist ()->set_state (*automation, PBD::Stateful::current_state_version);
+	Restore (Lists (route), automation);
 	if (is > 0 && was != is && !gain->alist ()->empty ()) {
 		const double most = gain->upper ();
 		gain->alist ()->y_transform ([=] (double v) { return std::min (most, v * was / is); });

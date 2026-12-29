@@ -44,14 +44,6 @@ enum {
 	kMsgSnapshot     = 'Vsnp',
 };
 
-static void
-ShowAlert (std::string const& text)
-{
-	BAlert* alert = new BAlert ("Save", text.c_str (), "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go (NULL); // doesn't hold up the app thread
-}
-
 /* a name for the snapshot; an empty one saves the session itself */
 static bool
 Save (Session* session, std::string const& snapshot)
@@ -59,7 +51,7 @@ Save (Session* session, std::string const& snapshot)
 	if (session->save_state (snapshot) == 0) {
 		return true;
 	}
-	ShowAlert ("The session \"" + session->name () + "\" could not be saved. The disk may be full or read-only.");
+	Warn ("The session \"" + session->name () + "\" could not be saved. The disk may be full or read-only.");
 	return false;
 }
 
@@ -218,7 +210,7 @@ void
 CleanUpFiles (Session* session)
 {
 	if (session->actively_recording ()) {
-		ShowAlert ("Stop recording before you clean up.");
+		Warn ("Stop recording before you clean up.");
 		return;
 	}
 	BAlert* ask = new BAlert ("Clean up", "Move the recordings that this session doesn't use any more to the folder \"dead\" in its folder?\n\n"
@@ -234,7 +226,7 @@ CleanUpFiles (Session* session)
 	const bool    saved = SaveSession (session);
 
 	if (!done) {
-		ShowAlert ("Not everything could be cleaned up. A snapshot may be damaged, or the disk full or read-only.");
+		Warn ("Not everything could be cleaned up. A snapshot may be damaged, or the disk full or read-only.");
 		return;
 	}
 	if (!saved) {
@@ -360,7 +352,7 @@ SaveAs (Session* session, BMessage const* msg)
 		return;
 	}
 	if (session->actively_recording ()) {
-		ShowAlert ("Stop recording before you save the session under a new name.");
+		Warn ("Stop recording before you save the session under a new name.");
 		return;
 	}
 	Session::SaveAs to;
@@ -372,11 +364,11 @@ SaveAs (Session* session, BMessage const* msg)
 	to.copy_external     = true;
 	const std::string old = PBD::canonical_path (session->path ());
 	if (Glib::file_test (Glib::build_filename (to.new_parent_folder, legalize_for_path (to.new_name)), Glib::FILE_TEST_EXISTS)) {
-		ShowAlert ("There is already something called \"" + to.new_name + "\" in that folder. Choose another name.");
+		Warn ("There is already something called \"" + to.new_name + "\" in that folder. Choose another name.");
 		return;
 	}
 	if ((PBD::canonical_path (to.new_parent_folder) + "/").compare (0, old.size () + 1, old + "/") == 0) {
-		ShowAlert ("The copy can't go into the folder of the session itself. Choose another place.");
+		Warn ("The copy can't go into the folder of the session itself. Choose another place.");
 		return;
 	}
 	StopTransport (session);
@@ -414,7 +406,7 @@ SaveAs (Session* session, BMessage const* msg)
 		return;
 	}
 	if (!progress.cancel) {
-		ShowAlert ("The session could not be saved as \"" + to.new_name + "\".\n\n" + to.failure_message
+		Warn ("The session could not be saved as \"" + to.new_name + "\".\n\n" + to.failure_message
 		           + "\n\nThe session you have open is unchanged.");
 	}
 }

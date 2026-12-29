@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <mutex>
 
 #include "pbd/strsplit.h"
 
@@ -79,42 +80,65 @@ static std::map<PluginInsert const*, BMessenger> plugin_windows;
 
 /* ---- the engine's plugins --------------------------------------------------- */
 
-std::vector<PluginInfoPtr>
-KnownPlugins (bool instruments_only)
+/* The manager's own lists are replaced by a scan, under the windows' threads. */
+static std::mutex                               known_lock;
+static std::vector<PluginInfoPtr>               known;
+static std::map<PluginInfo const*, std::string> known_tags;
+
+void
+ScanPlugins ()
 {
-	PluginManager&             manager = PluginManager::instance ();
-	std::vector<PluginInfoPtr> out;
+	PluginManager&                           manager = PluginManager::instance ();
+	std::vector<PluginInfoPtr>               out;
+	std::map<PluginInfo const*, std::string> tags;
+	manager.refresh (false);
 	for (PluginInfoList const* list : { &manager.lv2_plugin_info (), &manager.vst3_plugin_info (), &manager.ladspa_plugin_info () }) {
 		for (PluginInfoPtr const& p : *list) {
 			PluginManager::PluginStatusType status = manager.get_status (p);
-			if (p->is_internal () || status == PluginManager::Hidden || status == PluginManager::Concealed
-			    || (instruments_only && !p->is_instrument ())) {
+			if (p->is_internal () || status == PluginManager::Hidden || status == PluginManager::Concealed) {
 				continue;
 			}
 			out.push_back (p);
+			tags[p.get ()] = manager.get_tags_as_string (p);
 		}
 	}
 	std::sort (out.begin (), out.end (), [] (PluginInfoPtr const& a, PluginInfoPtr const& b) {
 		return strcasecmp (a->name.c_str (), b->name.c_str ()) < 0;
 	});
+	std::lock_guard<std::mutex> lock (known_lock);
+	known.swap (out);
+	known_tags.swap (tags);
+}
+
+std::vector<PluginInfoPtr>
+KnownPlugins (bool instruments_only)
+{
+	std::lock_guard<std::mutex> lock (known_lock);
+	std::vector<PluginInfoPtr>  out;
+	std::copy_if (known.begin (), known.end (), std::back_inserter (out), [=] (PluginInfoPtr const& p) { return !instruments_only || p->is_instrument (); });
 	return out;
+}
+
+std::string
+PluginTags (PluginInfoPtr const& p)
+{
+	std::lock_guard<std::mutex> lock (known_lock);
+	auto                        it = known_tags.find (p.get ());
+	return it == known_tags.end () ? "" : it->second;
 }
 
 BPopUpMenu*
 InstrumentMenu ()
 {
 	BPopUpMenu* menu = new BPopUpMenu ("instrument");
-	BMessage*   none = new BMessage ('inst');
-	none->AddInt32 ("index", -1);
-	menu->AddItem (new BMenuItem ("None", none));
+	menu->AddItem (new BMenuItem ("None", new BMessage ('inst')));
 	menu->ItemAt (0)->SetMarked (true);
-	std::vector<PluginInfoPtr> plugins = KnownPlugins (true);
-	for (size_t i = 0; i < plugins.size (); ++i) {
+	for (PluginInfoPtr const& p : KnownPlugins (true)) {
 		BMessage* m = new BMessage ('inst');
-		m->AddInt32 ("index", i);
-		BMenuItem* item = new BMenuItem (plugins[i]->name.c_str (), m);
+		m->AddString ("plugin", p->unique_id.c_str ());
+		BMenuItem* item = new BMenuItem (p->name.c_str (), m);
 		menu->AddItem (item);
-		if (plugins[i]->unique_id == kReasonableSynth) {
+		if (p->unique_id == kReasonableSynth) {
 			item->SetMarked (true); // sounds without any setup
 		}
 	}
@@ -232,7 +256,7 @@ public:
 				BMessenger me (this);
 				RunInApp ([me] {
 					PluginManager::instance ().clear_vst3_blacklist (); // those that failed get another try
-					PluginManager::instance ().refresh (false);
+					ScanPlugins ();
 					me.SendMessage (kMsgRescanned);
 				});
 				break;
@@ -271,7 +295,7 @@ private:
 			BString type = PluginManager::plugin_type_name (p->type, false).c_str ();
 			BString text;
 			text << p->name.c_str () << " " << p->creator.c_str () << " " << Category (p).c_str () << " " << type << " "
-			     << PluginManager::instance ().get_tags_as_string (p).c_str ();
+			     << PluginTags (p).c_str ();
 			bool match = true;
 			for (auto const& w : words) {
 				match &= text.IFindFirst (w.c_str ()) >= 0;
