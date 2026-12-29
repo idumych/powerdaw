@@ -5,6 +5,9 @@
  */
 #include "routing.h"
 #include "app.h"
+#include "automation.h"
+#include "plugins.h"
+#include "undo.h"
 #include "windows.h"
 
 #include <Alert.h>
@@ -27,6 +30,7 @@
 #include <set>
 #include <vector>
 
+#include "ardour/amp.h"
 #include "ardour/audioengine.h"
 #include "ardour/bundle.h"
 #include "ardour/internal_send.h"
@@ -44,6 +48,7 @@ enum {
 	kMsgShowSends = 'Rsnd',
 	kMsgSendOn    = 'Rson', // "index"
 	kMsgSendLevel = 'Rslv', // "index"
+	kMsgSendPre   = 'Rspr', // "index"
 	kMsgRename    = 'Rren',
 	kMsgAddBus    = 'Rbus',
 	kMsgRemove    = 'Rrmv',
@@ -184,6 +189,12 @@ Reach (RoutePtr r, bool downstream)
 	return seen;
 }
 
+bool
+MakesLoop (RoutePtr from, RoutePtr to)
+{
+	return Reach (from, false).count (to) > 0;
+}
+
 static bool
 IsBus (RoutePtr r)
 {
@@ -267,7 +278,8 @@ CountSends (RoutePtr r)
 	return n;
 }
 
-/* One row per bus: a checkbox that adds or removes the send, and its level. */
+/* One row per bus: a checkbox that adds or removes the send, one that puts it in front of
+ * the fader, and its level. */
 class SendsView : public BGroupView
 {
 public:
@@ -324,7 +336,10 @@ public:
 			std::shared_ptr<Send> send = _route->internal_send_for (_buses[i]);
 			row.on->SetEnabled (send || !loops.count (_buses[i]));
 			row.on->SetValue (send ? B_CONTROL_ON : B_CONTROL_OFF);
+			row.pre->SetEnabled (send != NULL);
+			row.pre->SetValue (send && send->get_pre_fader () ? B_CONTROL_ON : B_CONTROL_OFF);
 			row.level->SetEnabled (send != NULL);
+			row.level->SetControl (send ? send->gain_control () : std::shared_ptr<AutomationControl> ());
 			if (send) {
 				int32 pos = lrint (1000 * gain_to_slider_position_with_max (send->gain_control ()->get_value (), 2.0));
 				if (pos != row.level->Value ()) {
@@ -338,7 +353,7 @@ public:
 	void MessageReceived (BMessage* msg) override
 	{
 		int32 i = -1;
-		if ((msg->what != kMsgSendOn && msg->what != kMsgSendLevel) || msg->FindInt32 ("index", &i) != B_OK
+		if ((msg->what != kMsgSendOn && msg->what != kMsgSendLevel && msg->what != kMsgSendPre) || msg->FindInt32 ("index", &i) != B_OK
 		    || i < 0 || i >= (int32)_row.size ()) {
 			BGroupView::MessageReceived (msg);
 			return;
@@ -348,30 +363,36 @@ public:
 		bool                 on   = row.on->Value () == B_CONTROL_ON;
 		double               gain = slider_position_to_gain_with_max (row.level->Value () / 1000.0, 2.0);
 		row.changed               = system_time ();
+		if (msg->what == kMsgSendPre) {
+			const bool pre = row.pre->Value () == B_CONTROL_ON;
+			WithRoute (_route, [to, pre] (RoutePtr from) {
+				RoutePtr              bus  = to.lock ();
+				std::shared_ptr<Send> send = bus ? from->internal_send_for (bus) : NULL;
+				if (send && send->get_pre_fader () != pre) {
+					MoveProcessorStep (from, send, pre ? std::shared_ptr<Processor> (from->amp ()) : NULL);
+				}
+			});
+			return;
+		}
 		if (msg->what == kMsgSendOn) {
 			row.level->SetEnabled (on);
 		}
 		ShowLevel (row);
-		WithRoute (_route, [to, on, gain] (RoutePtr from) {
+		const bool level = msg->what == kMsgSendLevel;
+		WithRoute (_route, [to, on, gain, level] (RoutePtr from) {
 			RoutePtr bus = to.lock ();
 			if (!bus) {
 				return;
 			}
 			std::shared_ptr<Send> send = from->internal_send_for (bus);
-			if (!on) {
+			if (level) {
 				if (send) {
-					from->remove_processor (send);
+					send->gain_control ()->set_value (gain, PBD::Controllable::NoGroup);
 				}
-				return;
-			}
-			if (!send) {
-				/* shortcut: always after the fader, add a before-fader choice when
-				 * somebody needs a send that ignores the fader (monitor mixes) */
-				from->session ().add_internal_send (bus, from->before_processor_for_placement (PostFader), from);
-				send = from->internal_send_for (bus);
-			}
-			if (send) {
-				send->gain_control ()->set_value (gain, PBD::Controllable::NoGroup);
+			} else if (on) {
+				AddSendStep (from, bus, gain);
+			} else if (send && RemoveSendStep (from, std::dynamic_pointer_cast<InternalSend> (send)) != 0) {
+				Warn ("The send couldn't be removed. Stop recording first.");
 			}
 		});
 	}
@@ -379,7 +400,8 @@ public:
 private:
 	struct Row {
 		BCheckBox*   on;
-		BSlider*     level;
+		BCheckBox*   pre;
+		TouchSlider* level;
 		BStringView* db;
 		bigtime_t    changed;
 	};
@@ -417,7 +439,11 @@ private:
 			level.AddInt32 ("index", i);
 			Row row;
 			row.on    = new BCheckBox ("on", _buses[i]->name ().c_str (), new BMessage (on));
-			row.level = new BSlider ("level", NULL, new BMessage (level), 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
+			BMessage pre (kMsgSendPre);
+			pre.AddInt32 ("index", i);
+			row.pre = new BCheckBox ("pre", "Pre-fader", new BMessage (pre));
+			row.pre->SetToolTip ("Taken before the track's fader, which then doesn't change it");
+			row.level = new TouchSlider ("level", NULL, new BMessage (level), 0, 1000, B_HORIZONTAL, B_TRIANGLE_THUMB);
 			row.level->SetModificationMessage (new BMessage (level));
 			row.level->SetLimitLabels ("-inf", "+6 dB");
 			row.level->SetExplicitMinSize (BSize (220, B_SIZE_UNSET));
@@ -425,13 +451,15 @@ private:
 			row.db->SetExplicitMinSize (BSize (be_plain_font->StringWidth ("-000.0 dB"), B_SIZE_UNSET));
 			row.changed = 0;
 			grid->AddView (row.on, 0, i);
-			grid->AddView (row.level, 1, i);
-			grid->AddView (row.db, 2, i);
+			grid->AddView (row.pre, 1, i);
+			grid->AddView (row.level, 2, i);
+			grid->AddView (row.db, 3, i);
 			_row.push_back (row);
 		}
 		AddChild (_rows);
 		for (Row& row : _row) {
 			row.on->SetTarget (this);
+			row.pre->SetTarget (this);
 			row.level->SetTarget (this);
 		}
 	}

@@ -54,6 +54,9 @@ void AddRoutingItems (BMenu* track_menu, ARDOUR::Session*);
 /* on the app thread: removes a track or bus, also while playing */
 void RemoveRoute (ARDOUR::Session&, std::weak_ptr<ARDOUR::Route>);
 
+/* whether a signal from one to the other would come back to where it started */
+bool MakesLoop (std::shared_ptr<ARDOUR::Route> from, std::shared_ptr<ARDOUR::Route> to);
+
 /* on the app thread: 0 is left, 1 is right */
 void PanRoute (std::shared_ptr<ARDOUR::Route>, double azimuth);
 

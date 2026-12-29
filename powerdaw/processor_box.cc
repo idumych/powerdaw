@@ -17,6 +17,7 @@
 #include <algorithm>
 
 #include "ardour/amp.h"
+#include "ardour/internal_send.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
@@ -315,9 +316,9 @@ public:
 							return;
 						}
 						std::shared_ptr<PluginInsert> insert = std::dynamic_pointer_cast<PluginInsert> (p);
-						/* sends can't be undone: the bus at their other end keeps track of them */
-						if ((insert ? RemovePluginStep (route, insert) : route->remove_processor (p)) != 0) {
-							Warn ("The plugin couldn't be removed. Stop recording first.");
+						std::shared_ptr<InternalSend> send   = std::dynamic_pointer_cast<InternalSend> (p);
+						if ((insert ? RemovePluginStep (route, insert) : send ? RemoveSendStep (route, send) : route->remove_processor (p)) != 0) {
+							Warn (insert ? "The plugin couldn't be removed. Stop recording first." : "The send couldn't be removed. Stop recording first.");
 						}
 					});
 				}

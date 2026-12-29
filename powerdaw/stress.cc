@@ -41,6 +41,7 @@
 #include "pbd/receiver.h"
 #include "pbd/stateful_diff_command.h"
 
+#include "ardour/amp.h"
 #include "ardour/audioengine.h"
 #include "ardour/automation_control.h"
 #include "ardour/automation_list.h"
@@ -365,16 +366,14 @@ SendTo ()
 		return;
 	}
 	std::shared_ptr<Send> send = from->internal_send_for (bus);
-	if (send && Chance (50)) {
-		from->remove_processor (send);
+	if (!send) {
+		AddSendStep (from, bus, Fraction ());
 		return;
 	}
-	if (!send) {
-		TheSession ()->add_internal_send (bus, from->before_processor_for_placement (PostFader), from);
-		send = from->internal_send_for (bus);
-	}
-	if (send) {
-		send->gain_control ()->set_value (Fraction (), PBD::Controllable::NoGroup);
+	switch (Random (3)) {
+		case 0: RemoveSendStep (from, std::dynamic_pointer_cast<InternalSend> (send)); break;
+		case 1: SetAutomated (send->gain_control (), Fraction ()); break;
+		case 2: MoveProcessorStep (from, send, send->get_pre_fader () ? NULL : std::shared_ptr<Processor> (from->amp ())); break;
 	}
 }
 
@@ -548,7 +547,7 @@ static std::vector<Change> changes = {
 	} },
 	{ "rename route", 6, [] { if (RoutePtr r = Pick (Routes ())) r->set_name ((r->is_track () ? "T" : "B") + std::to_string (Random (30))); } },
 	{ "connect", 8, Connect },
-	{ "send", 8, SendTo },
+	{ "send", 10, SendTo },
 	{ "add plugin", 10, AddPlugin },
 	{ "list: open plugin", 4, [] { TellPluginList ('Popn'); } },
 	{ "list: bypass plugin", 4, [] { TellPluginList ('Pbyp'); } },
