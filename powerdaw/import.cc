@@ -82,6 +82,7 @@ public:
 		_bar->SetMaxValue (1);
 		_bar->SetExplicitMinSize (BSize (360, B_SIZE_UNSET));
 		_cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
+		Progress (); // before the layout: a bar without text is only as high as its frame then
 		BLayoutBuilder::Group<> (this, B_VERTICAL)
 			.SetInsets (B_USE_WINDOW_INSETS)
 			.Add (_bar)
@@ -90,7 +91,6 @@ public:
 				.Add (_cancel)
 			.End ();
 		CenterOnScreen ();
-		Progress ();
 		BMessage pulse (kMsgPulse);
 		_runner = new BMessageRunner (BMessenger (this), &pulse, 100000);
 	}
