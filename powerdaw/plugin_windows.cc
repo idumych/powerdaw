@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "plugin_editor.h"
 #include "plugins.h"
 #include "scrolled_view.h"
 #include "sidechain.h"
@@ -59,6 +60,7 @@ enum {
 	kMsgPluginPulse  = 'Gpls',
 	kMsgParameter    = 'Gpar', // "row", and "value" from a menu
 	kMsgPluginBypass = 'Gbyp',
+	kMsgAll          = 'Gall',
 	kMsgChooseFile   = 'Gfil', // "row"
 	kMsgFileChosen   = 'Gfch', // "row", "refs"
 	kMsgProperty     = 'Gprp', // "key", "text": a file or text the plugin reports
@@ -410,6 +412,8 @@ public:
 		           B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 		, _route (route)
 		, _insert (insert)
+		, _editor (PluginEditor::New (insert))
+		, _all (NULL)
 		, _runner (NULL)
 		, _file_panel (NULL)
 	{
@@ -431,7 +435,7 @@ public:
 		}
 		_grid->SetColumnWeight (1, 3);
 
-		BScrollView* scroll = new BScrollView ("scroll", new ScrolledView (grid_view), 0, false, true, B_NO_BORDER);
+		_scroll = new BScrollView ("scroll", new ScrolledView (grid_view), 0, false, true, B_NO_BORDER);
 		BSize        want   = grid_view->PreferredSize ();
 		float        room   = BScreen (this).Frame ().Height () * 0.7;
 
@@ -445,17 +449,29 @@ public:
 				.Add (_bypass)
 			.End ()
 			.Add (new BSeparatorView (B_HORIZONTAL))
-			.Add (scroll);
+			.Add (_scroll);
 		if (BView* side_chain = NewSideChainView (route, insert)) {
 			BGroupView* row = new BGroupView (B_HORIZONTAL);
 			row->GroupLayout ()->SetInsets (B_USE_WINDOW_INSETS, 0, B_USE_WINDOW_INSETS, B_USE_SMALL_INSETS);
 			row->AddChild (side_chain);
 			GetLayout ()->AddView (1, row); // under the presets
 		}
+		if (_editor) {
+			BView* own = _editor->View ();
+			if (!(own->Flags () & B_SUPPORTS_LAYOUT) && !own->GetLayout ()) {
+				own->SetExplicitSize (own->Bounds ().Size ()); // it doesn't expect another
+			}
+			GetLayout ()->AddView (GetLayout ()->IndexOfView (_scroll), own);
+			_all = new BCheckBox ("all", "Show all parameters", new BMessage (kMsgAll));
+			BGroupView* row = new BGroupView (B_HORIZONTAL);
+			row->GroupLayout ()->SetInsets (B_USE_WINDOW_INSETS, B_USE_SMALL_INSETS);
+			row->AddChild (_all);
+			GetLayout ()->AddView (GetLayout ()->IndexOfView (_scroll), row);
+			_scroll->Hide ();
+		}
 		/* the scroll view asks for its least height only */
-		BSize least = GetLayout ()->MinSize ();
-		ResizeTo (std::max (want.width + B_V_SCROLL_BAR_WIDTH, std::max (least.width, 440.f)),
-		          least.height + std::max (0.f, std::min (want.height, room) - kLeastHeight));
+		_list_size = BSize (want.width + B_V_SCROLL_BAR_WIDTH, std::max (0.f, std::min (want.height, room) - kLeastHeight));
+		FitSize ();
 
 		BMessage presets = PresetMessage (insert->plugin ());
 		SetPresets (&presets);
@@ -477,11 +493,12 @@ public:
 		insert->plugin ()->announce_property_values ();
 
 		BMessage pulse (kMsgPluginPulse);
-		_runner = new BMessageRunner (me, &pulse, 100000); // 10 Hz
+		_runner = new BMessageRunner (me, &pulse, _editor ? 33333 : 100000); // 30 or 10 Hz
 	}
 
 	~PluginWindow ()
 	{
+		_editor.reset (); // while its view is here
 		delete _runner;
 		delete _file_panel;
 	}
@@ -506,6 +523,9 @@ public:
 
 		switch (msg->what) {
 			case kMsgPluginPulse:
+				if (_editor) {
+					_editor->Tick ();
+				}
 				Pulse ();
 				break;
 
@@ -513,6 +533,15 @@ public:
 				if (row) {
 					SetParameter (*row, msg);
 				}
+				break;
+
+			case kMsgAll:
+				if (_all->Value () == B_CONTROL_ON) {
+					_scroll->Show ();
+				} else {
+					_scroll->Hide ();
+				}
+				FitSize ();
 				break;
 
 			case kMsgPluginBypass: {
@@ -638,6 +667,16 @@ public:
 	}
 
 private:
+	void FitSize ()
+	{
+		const BSize least = GetLayout ()->MinSize ();
+		if (_scroll->IsHidden (_scroll)) {
+			ResizeTo (std::max (least.width, 440.f), least.height);
+		} else {
+			ResizeTo (std::max (_list_size.width, std::max (least.width, 440.f)), least.height + _list_size.height);
+		}
+	}
+
 	void AddParameters (std::shared_ptr<PluginInsert> insert)
 	{
 		PluginPtr plugin = insert->plugin ();
@@ -764,6 +803,9 @@ private:
 		double value = 0;
 		float  chosen;
 		if (row.slider) {
+			if (row.slider->Value () == row.ToSlider (*c, c->get_value ())) {
+				return; // not moved: it only had a key, and its place is a rounded value
+			}
 			value = row.FromSlider (*c, row.slider->Value ());
 		} else if (row.check) {
 			value = row.check->Value () == B_CONTROL_ON ? row.desc.upper : row.desc.lower;
@@ -916,6 +958,10 @@ private:
 	std::vector<ParameterRow>   _rows;
 	PBD::ScopedConnectionList   _connections;
 	BMessageRunner*             _runner;
+	std::unique_ptr<PluginEditor> _editor; // its own controls, if they are native
+	BScrollView*                _scroll;
+	BSize                       _list_size; // that the parameters ask for
+	BCheckBox*                  _all;       // shows them too
 	BFilePanel*                 _file_panel;
 	BGridLayout*                _grid;
 	BPopUpMenu*                 _preset_menu;

@@ -223,6 +223,7 @@ public:
 	LilvNode* time_Position;
 	LilvNode* time_beatsPerMin;
 	LilvNode* ui_GtkUI;
+	LilvNode* ui_HaikuUI; // its widget is a BView*, see github.com/rations/LV2-renku
 	LilvNode* ui_X11UI;
 	LilvNode* ui_external;
 	LilvNode* ui_externalkx;
@@ -1004,12 +1005,17 @@ LV2Plugin::init(const void* c_plugin, samplecnt_t rate)
 			_impl->ui_type = this_ui_type;
 		}
 #else
-		// Look for Gtk native UI
+#ifdef __HAIKU__
+		const LilvNode* native = _world.ui_HaikuUI;
+#else
+		const LilvNode* native = _world.ui_GtkUI;
+#endif
+		// Look for native UI
 		LILV_FOREACH(uis, i, uis) {
 			const LilvUI* ui = lilv_uis_get(uis, i);
-			if (lilv_ui_is_a(ui, _world.ui_GtkUI)) {
+			if (lilv_ui_is_a(ui, native)) {
 				_impl->ui      = ui;
-				_impl->ui_type = _world.ui_GtkUI;
+				_impl->ui_type = native;
 				break;
 			}
 		}
@@ -1973,6 +1979,12 @@ LV2Plugin::write_to_ui(uint32_t       index,
                        uint32_t       size,
                        const uint8_t* body)
 {
+#ifdef __HAIKU__
+	/* full when the window has closed: nobody reads it any more */
+	if (_to_ui->write_space () < sizeof (UIMessage) + size) {
+		return false;
+	}
+#endif
 	if (!write_to(_to_ui, index, protocol, size, body)) {
 		error << string_compose (_("LV2<%1>: Error writing from plugin to UI"), name()) << endmsg;
 		return false;
@@ -3673,6 +3685,7 @@ LV2World::LV2World()
 	time_Position          = lilv_new_uri(world, LV2_TIME__Position);
 	time_beatsPerMin       = lilv_new_uri(world, LV2_TIME__beatsPerMinute);
 	ui_GtkUI               = lilv_new_uri(world, LV2_UI__GtkUI);
+	ui_HaikuUI             = lilv_new_uri(world, "https://github.com/rations/LV2-haiku/ns/ui-haiku#HaikuUI");
 	ui_X11UI               = lilv_new_uri(world, LV2_UI__X11UI);
 	ui_external            = lilv_new_uri(world, "http://lv2plug.in/ns/extensions/ui#external");
 	ui_externalkx          = lilv_new_uri(world, "http://kxstudio.sf.net/ns/lv2ext/external-ui#Widget");
@@ -3750,6 +3763,7 @@ LV2World::~LV2World()
 	lilv_node_free(ui_external);
 	lilv_node_free(ui_X11UI);
 	lilv_node_free(ui_GtkUI);
+	lilv_node_free(ui_HaikuUI);
 	lilv_node_free(time_beatsPerMin);
 	lilv_node_free(time_Position);
 	lilv_node_free(rsz_minimumSize);

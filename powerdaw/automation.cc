@@ -52,7 +52,7 @@ static const struct {
 static XMLNode*                     before_touch = NULL;
 static std::unique_ptr<ControlStep> step;
 
-static void
+void
 StartTouch (WeakControl w)
 {
 	ControlPtr c = w.lock ();
@@ -68,8 +68,8 @@ StartTouch (WeakControl w)
 	c->start_touch (timepos_t (c->session ().transport_sample ()));
 }
 
-static void
-StopTouch (WeakControl w, double const* value = NULL)
+void
+StopTouch (WeakControl w, double const* value)
 {
 	XMLNode* before = before_touch;
 	before_touch    = NULL;

@@ -35,6 +35,7 @@ sources = [
         'undo.cc',
         'vca.cc',
         'piano_roll.cc',
+        'plugin_editor.cc',
         'plugin_windows.cc',
         'processor_box.cc',
 ]

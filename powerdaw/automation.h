@@ -24,6 +24,10 @@ class BStringView;
  * In Touch mode it's a touch of its own, so it's recorded. */
 void SetAutomated (std::shared_ptr<ARDOUR::AutomationControl>, double value);
 
+/* on the app thread, around the values that belong to one hold of a control: one step to undo */
+void StartTouch (std::weak_ptr<ARDOUR::AutomationControl>);
+void StopTouch (std::weak_ptr<ARDOUR::AutomationControl>, double const* value = NULL);
+
 /* A slider that tells the engine when the user takes hold of it and lets go, which is
  * what Touch mode records between, and one step to undo. The value itself goes the usual way. */
 class TouchSlider : public BSlider
