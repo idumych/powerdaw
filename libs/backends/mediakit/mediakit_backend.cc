@@ -720,7 +720,7 @@ MediaKitBackend::freewheel_cycles (float* const* out, size_t n, int64_t t0)
 		memset (out[i], 0, n * sizeof (float));
 	}
 	/* a cycle can take longer than a period (it waits for the disk): that's no xrun here */
-	_reported_late = _node->late_count ();
+	_node->set_late_count (_reported_late);
 	_dsp_load = 1.0f;
 	return true;
 }
