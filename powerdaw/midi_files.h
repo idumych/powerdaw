@@ -28,5 +28,8 @@ void AdoptTempo (ARDOUR::Session*, std::string const& path, ARDOUR::samplepos_t 
  * app kMsgSaveMidi */
 void ShowExportMidi (std::shared_ptr<ARDOUR::Track>, std::shared_ptr<ARDOUR::Region>);
 
-/* writes the file: what the region or track plays, with the tempos and time signatures */
 void ExportMidi (BMessage const*);
+
+/* Writes what the region, or without one all of the track, plays, with the tempos and time
+ * signatures. Returns what went wrong, or an empty string. */
+std::string WriteMidiFile (std::shared_ptr<ARDOUR::Track>, std::shared_ptr<ARDOUR::Region>, std::string const& path);

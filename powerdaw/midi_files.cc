@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <glibmm.h>
+
 #include "pbd/basename.h"
 #include "pbd/stateful.h"
 
@@ -253,22 +255,20 @@ ShowExportMidi (std::shared_ptr<Track> track, std::shared_ptr<Region> region)
 	EnableSaveButton (panel);
 }
 
-void
-ExportMidi (BMessage const* msg)
+std::string
+WriteMidiFile (std::shared_ptr<Track> track, std::shared_ptr<Region> of_track, std::string const& path)
 {
-	std::shared_ptr<MidiTrack>  track  = std::dynamic_pointer_cast<MidiTrack> (sTrack.lock ());
-	std::shared_ptr<MidiRegion> region = std::dynamic_pointer_cast<MidiRegion> (sRegion.lock ());
-	entry_ref                   folder;
-	BString                     name;
-	if ((sWholeTrack ? !track : !region) || msg->FindRef ("directory", &folder) != B_OK || msg->FindString ("name", &name) != B_OK) {
-		return; // closed or deleted while the panel was open
-	}
+	std::shared_ptr<MidiRegion> region = std::dynamic_pointer_cast<MidiRegion> (of_track);
 	TempoMap::fetch ();
-	Events events (sWholeTrack ? Beats () : region->position ().beats ());
+	Events events (region ? region->position ().beats () : Beats ());
 	Beats  end;
-	if (sWholeTrack) {
-		std::shared_ptr<MidiPlaylist> playlist = std::dynamic_pointer_cast<MidiPlaylist> (track->playlist ());
-		playlist->render (&track->playback_filter ()); // as the engine does before it plays
+	if (region) {
+		region->render (events, 0, Sustained, NULL);
+		end = region->end_position ().beats ();
+	} else {
+		std::shared_ptr<MidiTrack>    midi     = std::dynamic_pointer_cast<MidiTrack> (track);
+		std::shared_ptr<MidiPlaylist> playlist = std::dynamic_pointer_cast<MidiPlaylist> (midi->playlist ());
+		playlist->render (&midi->playback_filter ()); // as the engine does before it plays
 		RTMidiBuffer const& played = *playlist->rendered ();
 		for (size_t i = 0; i < played.size (); ++i) {
 			uint32_t       size;
@@ -276,18 +276,31 @@ ExportMidi (BMessage const* msg)
 			events.write (played[i].timestamp, Evoral::MIDI_EVENT, size, bytes);
 		}
 		end = playlist->get_extent ().second.beats ();
-	} else {
-		region->render (events, 0, Sustained, NULL);
-		end = region->end_position ().beats ();
 	}
 	if (events.list.empty ()) {
-		Warn (sWholeTrack ? "There is nothing to export: the track has no notes that can be heard."
-		                  : "There is nothing to export: the region has no notes that can be heard.");
-		return;
+		return region ? "There is nothing to export: the region has no notes that can be heard."
+		              : "There is nothing to export: the track has no notes that can be heard.";
+	}
+	if (!WriteFile (path.c_str (), region ? region->name () : track->name (), events, end)) {
+		return "\"" + Glib::path_get_basename (path) + "\" could not be written. The disk may be full or read-only.";
+	}
+	return "";
+}
+
+void
+ExportMidi (BMessage const* msg)
+{
+	std::shared_ptr<Track>  track  = sTrack.lock ();
+	std::shared_ptr<Region> region = sRegion.lock ();
+	entry_ref               folder;
+	BString                 name;
+	if ((sWholeTrack ? !track : !region) || msg->FindRef ("directory", &folder) != B_OK || msg->FindString ("name", &name) != B_OK) {
+		return; // closed or deleted while the panel was open
 	}
 	BPath path (&folder);
 	path.Append (name);
-	if (!WriteFile (path.Path (), sWholeTrack ? track->name () : region->name (), events, end)) {
-		Warn (("\"" + std::string (name.String ()) + "\" could not be written. The disk may be full or read-only.").c_str ());
+	const std::string problem = WriteMidiFile (track, region, path.Path ());
+	if (!problem.empty ()) {
+		Warn (problem.c_str ());
 	}
 }
