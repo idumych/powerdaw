@@ -9,6 +9,8 @@
 #include "import.h"
 #include "routing.h"
 #include "midi.h"
+#include "recording.h"
+#include "takes.h"
 #include "tempo.h"
 #include "windows.h"
 
@@ -173,18 +175,23 @@ public:
 		_gain->SetToolTip ("Gain");
 		_gain->SetBarThickness (4);
 
-		BLayoutBuilder::Group<> (this, B_VERTICAL, 2)
-			.SetInsets (6, 3, 6, 3)
-			.AddGroup (B_HORIZONTAL, 3)
-				.Add (_name)
-				.Add (_gain)
+		_level = new TrackMeter (route);
+
+		BLayoutBuilder::Group<> (this, B_HORIZONTAL, 2)
+			.SetInsets (6, 3, 3, 3)
+			.AddGroup (B_VERTICAL, 2)
+				.AddGroup (B_HORIZONTAL, 3)
+					.Add (_name)
+					.Add (_gain)
+				.End ()
+				.AddGroup (B_HORIZONTAL, 3)
+					.Add (_rec)
+					.Add (_mute)
+					.Add (_solo)
+					.Add (_lane)
+				.End ()
 			.End ()
-			.AddGroup (B_HORIZONTAL, 3)
-				.Add (_rec)
-				.Add (_mute)
-				.Add (_solo)
-				.Add (_lane)
-			.End ();
+			.Add (_level);
 
 		_targets.push_back (_rec);
 		_targets.push_back (_mute);
@@ -216,6 +223,7 @@ public:
 
 	void Sync ()
 	{
+		_level->Sync ();
 		if (system_time () - _last_user < 500000) {
 			return; // let the engine apply the user's change first
 		}
@@ -267,6 +275,7 @@ private:
 	BButton*               _solo;
 	BButton*               _lane;
 	TouchSlider*           _gain;
+	TrackMeter*            _level;
 	std::vector<BControl*> _targets;
 	BHandler*              _target;
 	bigtime_t              _last_user;
@@ -383,9 +392,10 @@ public:
 		return false;
 	}
 
-	/* select the region with this ID, wherever it is now */
+	/* select only the region with this ID, wherever it is now */
 	void Select (const char* id)
 	{
+		ClearSelection ();
 		for (auto const& r : _routes) {
 			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r);
 			if (!t || !t->playlist ()) {
@@ -483,7 +493,7 @@ public:
 				}
 			}
 		}
-		return sig;
+		return sig * 31 + PunchSignature (_session);
 	}
 
 	/* redraw only the old and new playhead columns while rolling */
@@ -585,6 +595,7 @@ public:
 			SetHighColor (90, 170, 90);
 			FillRect (BRect (l, 1, r, 4) & update);
 		}
+		DrawPunch (this, _session, Scale (), update);
 
 		/* playhead */
 		/* where MovePlayhead () put it, not where it is by now: a line drawn (or
@@ -714,7 +725,7 @@ public:
 			_selected       = reg;
 			_selected_track = track;
 			_fade           = FadeHandle (where, reg);
-			if ((Window ()->CurrentMessage ()->GetInt32 ("buttons", 0) & B_SECONDARY_MOUSE_BUTTON) && reg->data_type () == DataType::AUDIO) {
+			if ((Window ()->CurrentMessage ()->GetInt32 ("buttons", 0) & B_SECONDARY_MOUSE_BUTTON)) {
 				Invalidate ();
 				FadeMenu (this, where, _session, reg, _fade);
 				return;
@@ -991,6 +1002,8 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	edit->AddItem (Item ("Split at playhead", kMsgSplit)); // bare S, as in Ardour (Alt+S is Save)
 	edit->AddItem (Item ("Delete", kMsgDelete));        // Delete or Backspace
 	edit->AddSeparatorItem ();
+	AddLayerCommands (edit);
+	edit->AddSeparatorItem ();
 	edit->AddItem (Item ("Open piano roll", kMsgPianoRoll, 'P', B_SHIFT_KEY));
 	bar->AddItem (edit);
 
@@ -1018,6 +1031,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	transport->AddSeparatorItem ();
 	transport->AddItem (_metronome_item = Item ("Metronome", kMsgMetronome, 'K'));
 	transport->AddItem (Item ("Tempo…", kMsgTempo));
+	AddRecordingItems (transport);
 	bar->AddItem (transport);
 
 	BMenu* window = new BMenu ("Window");
@@ -1068,6 +1082,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 			.Add (stop)
 			.Add (_record)
 			.Add (_loop)
+			.Add (NewPunchButton ())
 			.AddStrut (12)
 			.Add (_clock)
 			.AddStrut (12)
@@ -1186,10 +1201,11 @@ EditorWindow::Pulse ()
 		_clock->SetText (text);
 	}
 
-	bool rolling = _session->transport_rolling ();
+	bool rolling = IsRolling (_session);
 	if ((_play->Value () == B_CONTROL_ON) != rolling) {
 		_play->SetValue (rolling);
 	}
+	SyncRecording (this, _session, _timeline->Selected () != NULL);
 	bool rec = _session->record_status () != Disabled;
 	if ((_record->Value () == B_CONTROL_ON) != rec) {
 		_record->SetValue (rec);
@@ -1259,7 +1275,7 @@ TransportKey (ARDOUR::Session* session, BMessage* msg)
 	}
 	if (bytes[0] == ' ') {
 		RunInApp ([session] {
-			if (session->transport_rolling ()) {
+			if (IsRolling (session)) {
 				session->request_stop ();
 			} else {
 				session->request_roll (TRS_UI);
@@ -1483,7 +1499,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 			break;
 
 		case kMsgPlay:
-			if (session->transport_rolling ()) {
+			if (IsRolling (session)) {
 				/* the Play toggle was clicked again */
 				RunInApp ([session] { session->request_stop (); });
 			} else {
@@ -1571,7 +1587,9 @@ EditorWindow::MessageReceived (BMessage* msg)
 		}
 
 		default:
-			BWindow::MessageReceived (msg);
+			if (!RecordingMessage (session, msg, _timeline->Selected ())) {
+				BWindow::MessageReceived (msg);
+			}
 	}
 }
 

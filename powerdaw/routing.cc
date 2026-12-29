@@ -4,6 +4,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "routing.h"
+#include "takes.h"
 #include "app.h"
 #include "windows.h"
 
@@ -63,34 +64,6 @@ WithRoute (std::weak_ptr<Route> weak, RouteCall f)
 		}
 	});
 }
-
-/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
-class SessionWindow
-{
-public:
-	virtual ~SessionWindow () {}
-};
-
-/* ---- menus ---------------------------------------------------------------- */
-
-/* a menu item that calls f, on the window's or the menu's thread */
-class CallItem : public BMenuItem
-{
-public:
-	CallItem (const char* label, std::function<void ()> f) : BMenuItem (label, NULL), _f (f) {}
-
-protected:
-	status_t Invoke (BMessage*) override
-	{
-		if (IsEnabled ()) { // a pop-up menu invokes disabled items too
-			_f ();
-		}
-		return B_OK;
-	}
-
-private:
-	std::function<void ()> _f;
-};
 
 /* ---- connections ----------------------------------------------------------- */
 
@@ -860,6 +833,10 @@ RouteMenu (BView* view, BPoint where, std::shared_ptr<Route> r)
 	BPopUpMenu* menu = new BPopUpMenu ("route", false, false);
 	AddRouteItem (menu, "Rename…", r, true);
 	AddRouteItem (menu, "Remove", r, false);
+	if (std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r)) {
+		menu->AddSeparatorItem ();
+		menu->AddItem (NewTakesMenu ("Takes", t));
+	}
 	menu->SetAsyncAutoDestruct (true);
 	menu->Go (view->ConvertToScreen (where), true, true, true);
 }
@@ -876,6 +853,7 @@ AddRoutingItems (BMenu* track, ARDOUR::Session* session)
 			}
 		}));
 	}
+	AddTakesItem (track, session);
 }
 
 class RouteName : public BStringView

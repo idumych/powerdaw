@@ -38,7 +38,8 @@ bool HasFadeHandles (std::shared_ptr<ARDOUR::Region> const&, BRect r);
 /* the handle at a point of the box */
 FadeEnd FadeHandleAt (std::shared_ptr<ARDOUR::Region> const&, BRect r, double pixels_per_sample, BPoint);
 
-/* the pop-up menu of a handle, or of the whole region: shape and on/off */
+/* the pop-up menu of a handle, or of the whole region: shape and on/off, and for the
+ * region (MIDI too) its place among the ones it overlaps */
 void FadeMenu (BView*, BPoint where, ARDOUR::Session*, std::shared_ptr<ARDOUR::Region> const&, FadeEnd);
 
 /* The rest is for the app thread (use RunInApp). */

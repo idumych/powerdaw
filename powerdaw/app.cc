@@ -8,6 +8,7 @@
 #include "routing.h"
 #include "midi.h"
 #include "plugins.h"
+#include "recording.h"
 #include "export_window.h"
 #include "windows.h"
 
@@ -146,7 +147,7 @@ SessionDisplayName (const std::string& folder)
 void
 StopTransport (ARDOUR::Session* session)
 {
-	if (session->transport_rolling ()) {
+	if (IsRolling (session)) {
 		session->request_stop ();
 	}
 	/* the butler makes the regions, after the transport has stopped */
