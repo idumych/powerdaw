@@ -139,6 +139,13 @@ Work on a copy: File ▸ **Save as…**. Any of these, in any order:
 4. Select a region, Transport ▸ **Punch in and out**, and record over it. Only that part is replaced.
 5. In the Mixer, put two tracks in a group with the **Group** menu, and move one fader.
 6. File ▸ **Export…**, *Each track and bus, as its own file*.
+7. While a session with many tracks plays, add a track, a plugin and a connection. Does it crackle?
+8. If you have a MIDI controller with faders: Window ▸ **Control surfaces…**, add it, choose its
+   ports, and move its faders and buttons. If it has motors, do they follow the mixer?
+9. Window ▸ **Video…** with a film. Does the picture follow when you play, and when you click
+   on the ruler?
+10. `pkgman install namku rktuner` (from the Spritz Depot repository), then add them with
+    **Add plugin…**. Do their own controls show, and do the knobs do what they say?
 
 *Note:* clicks that sound uneven, and claps that are always early or late by the same amount.
 
