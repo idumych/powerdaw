@@ -186,6 +186,9 @@ Session::locate (samplepos_t target_sample, bool for_loop_end, bool force, bool 
 	                                               target_sample, for_loop_end, force, with_mmc, _transport_sample));
 
 	if (!force && (_transport_sample == target_sample) && !for_loop_end) {
+		if (post_transport_work () & PostTransportLocate) {
+			return; /* the butler is still at work on the locate to here, and says when it's done */
+		}
 		TFSM_EVENT (TransportFSM::LocateDone);
 		Located (); /* EMIT SIGNAL */
 		return;
