@@ -1608,7 +1608,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 			break;
 
 		case kMsgSelectAll:
-			_timeline->SetSelection (_timeline->AllRegions ());
+			_timeline->SelectRegions (_timeline->AllRegions ());
 			break;
 
 		case kMsgUndo:
