@@ -14,6 +14,7 @@ sources = [
         'fades.cc',
         'import.cc',
         'midi.cc',
+        'midi_files.cc',
         'export_window.cc',
         'mixer_window.cc',
         'routing.cc',

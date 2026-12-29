@@ -6,6 +6,7 @@
 
 namespace ARDOUR { class Session; }
 
+class BFilePanel;
 class BMenu;
 class BMessage;
 
@@ -16,6 +17,9 @@ void AddSaveItems (BMenu* file, ARDOUR::Session*);
 
 /* false, after telling the user, if the session could not be saved */
 bool SaveSession (ARDOUR::Session*);
+
+/* call it after showing a save panel that has a name filled in */
+void EnableSaveButton (BFilePanel*);
 
 /* the file panel for Save as…; it sends the app kMsgSaveAs */
 void ShowSaveAs (ARDOUR::Session*);

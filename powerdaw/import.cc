@@ -1,5 +1,5 @@
 /*
- * Native BeAPI front end for Ardour on Renku OS / Haiku: File ▸ Import audio…
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: File ▸ Import…
  * GPL-2.0-or-later, like the rest of Ardour.
  *
  * The engine copies the files in a thread of its own, while a window shows the
@@ -8,6 +8,8 @@
 #include "import.h"
 #include "app.h"
 #include "fades.h"
+#include "midi_files.h"
+#include "plugins.h"
 
 #include <Alert.h>
 #include <Button.h>
@@ -29,6 +31,9 @@
 #include "ardour/audiofilesource.h"
 #include "ardour/audio_track.h"
 #include "ardour/import_status.h"
+#include "ardour/midi_track.h"
+#include "ardour/plugin_manager.h"
+#include "ardour/smf_source.h"
 #include "ardour/playlist.h"
 #include "ardour/region.h"
 #include "ardour/region_factory.h"
@@ -47,7 +52,8 @@ struct Import {
 	Session*               session;
 	std::shared_ptr<Track> to;
 	samplepos_t            at;
-	std::vector<uint32>    channels; // of each file in status.paths
+	std::vector<uint32>    channels; // of each file in status.paths; 0 for MIDI files
+	std::vector<std::vector<std::string>> parts; // of each file, if it is a MIDI file
 	std::string            skipped;  // names of the files that can't be read
 	bool                   cancelled = false; // by the user; the engine sets status.cancel for errors too
 	ImportStatus           status;
@@ -136,14 +142,15 @@ private:
 
 /* ---- the session's side -------------------------------------------------------- */
 
-/* one region of the whole file, from its channels' sources */
+/* one region of the whole file (or MIDI file's track), from its channels' sources */
 static std::shared_ptr<Region>
-WholeFile (SourceList const& sources, std::string const& path)
+WholeFile (SourceList const& sources, std::string const& name)
 {
+	const bool midi = sources.front ()->type () == DataType::MIDI;
 	PBD::PropertyList props;
-	props.add (Properties::start, timepos_t (Temporal::AudioTime));
+	props.add (Properties::start, timepos_t (midi ? Temporal::BeatTime : Temporal::AudioTime));
 	props.add (Properties::length, sources.front ()->length ());
-	props.add (Properties::name, PBD::basename_nosuffix (path));
+	props.add (Properties::name, name);
 	props.add (Properties::layer, 0);
 	props.add (Properties::whole_file, true);
 	props.add (Properties::external, true);
@@ -151,9 +158,29 @@ WholeFile (SourceList const& sources, std::string const& path)
 	return RegionFactory::create (sources, props);
 }
 
+static std::shared_ptr<Track>
+NewMidiTrack (Session* session, std::string name)
+{
+	PluginInfoPtr synth;
+	for (auto const& p : KnownPlugins (true)) {
+		if (p->unique_id == kReasonableSynth) {
+			synth = p;
+		}
+	}
+	std::replace (name.begin (), name.end (), ':', '-'); // it separates ports from tracks
+	auto made = session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true, synth, NULL,
+	                                     std::shared_ptr<RouteGroup> (), 1, name, PresentationInfo::max_order, Normal, true);
+	return made.empty () ? NULL : made.front ();
+}
+
 static void
 Place (Import& import)
 {
+	for (size_t i = 0; i < import.channels.size (); ++i) {
+		if (import.channels[i] == 0) {
+			AdoptTempo (import.session, import.status.paths[i], import.at);
+		}
+	}
 	Session*                               session = import.session;
 	timepos_t                              next (import.at); // on import.to
 	SourceList::const_iterator             source = import.status.sources.begin ();
@@ -161,13 +188,35 @@ Place (Import& import)
 	std::vector<std::pair<std::shared_ptr<Region>, timepos_t>> regions; // for each of the playlists
 
 	for (size_t i = 0; i < import.channels.size (); ++i) {
+		if (import.channels[i] == 0) {
+			for (auto const& name : import.parts[i]) {
+				std::shared_ptr<Region> whole = WholeFile (SourceList (1, *source++), name);
+				std::shared_ptr<Track>  track = import.to;
+				timepos_t               at (timepos_t (import.at).beats ()); // MIDI follows the tempo
+				if (track && track->data_type () == DataType::MIDI && import.parts[i].size () == 1) {
+					at   = timepos_t (next.beats ());
+					next = at + whole->length ();
+				} else {
+					track = NewMidiTrack (session, name);
+					if (!track) {
+						ShowAlert ("No track could be made for \"" + name + "\".");
+						continue;
+					}
+				}
+				PBD::PropertyList props; // without them the region would get a copy of the file
+				props.add (Properties::name, name);
+				playlists.push_back (track->playlist ());
+				regions.push_back (std::make_pair (RegionFactory::create (whole, props), at));
+			}
+			continue;
+		}
 		SourceList of_file (source, source + import.channels[i]);
 		source += import.channels[i];
 		std::string             name  = PBD::basename_nosuffix (import.status.paths[i]);
-		std::shared_ptr<Region> whole = WholeFile (of_file, import.status.paths[i]);
+		std::shared_ptr<Region> whole = WholeFile (of_file, name);
 		std::shared_ptr<Track>  track = import.to;
 		timepos_t               at (import.at);
-		if (track && track->n_inputs ().n_audio () >= import.channels[i]) {
+		if (track && track->data_type () == DataType::AUDIO && track->n_inputs ().n_audio () >= import.channels[i]) {
 			at   = next;
 			next = next + whole->length ();
 		} else {
@@ -208,8 +257,8 @@ EndImport ()
 		return; // the engine has removed the new files
 	}
 	size_t expected = 0;
-	for (uint32 n : import->channels) {
-		expected += n;
+	for (size_t i = 0; i < import->channels.size (); ++i) {
+		expected += import->channels[i] + import->parts[i].size ();
 	}
 	if (import->status.cancel || import->status.sources.size () != expected) {
 		ShowAlert ("The files could not be imported. The disk may be full, or a file damaged.");
@@ -217,7 +266,7 @@ EndImport ()
 	}
 	Place (*import);
 	if (!import->skipped.empty ()) {
-		ShowAlert ("These files were left out, as PowerDAW can't read them as audio:\n" + import->skipped);
+		ShowAlert ("These files were left out, as PowerDAW can't read them as audio or MIDI, or they are empty:\n" + import->skipped);
 	}
 }
 
@@ -245,14 +294,20 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 	import->session = session;
 	import->to      = to;
 	import->at      = at;
-	std::vector<std::pair<std::string, uint32>> files; // path, channels
+	std::vector<std::pair<std::string, uint32>> files; // path, channels (0: MIDI)
 	entry_ref ref;
 	for (int32 i = 0; refs->FindRef ("refs", i, &ref) == B_OK; ++i) {
 		BEntry        entry (&ref, true);
 		BPath         path (&entry);
 		SoundFileInfo info;
 		std::string   error;
-		if (entry.IsFile () && AudioFileSource::get_soundfile_info (path.Path (), info, error) && info.channels > 0 && info.length > 0) {
+		if (entry.IsFile () && SMFSource::safe_midi_file_extension (path.Path ())) { // the engine goes by it too
+			if (!MidiFileParts (path.Path ()).empty ()) {
+				files.push_back (std::make_pair (path.Path (), 0));
+				continue;
+			}
+			import->skipped += std::string ("\n") + ref.name;
+		} else if (entry.IsFile () && AudioFileSource::get_soundfile_info (path.Path (), info, error) && info.channels > 0 && info.length > 0) {
 			files.push_back (std::make_pair (path.Path (), info.channels));
 		} else {
 			import->skipped += std::string ("\n") + ref.name;
@@ -262,10 +317,11 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 	for (auto const& f : files) {
 		import->status.paths.push_back (f.first);
 		import->channels.push_back (f.second);
+		import->parts.push_back (f.second == 0 ? MidiFileParts (f.first) : std::vector<std::string> ());
 	}
 	if (files.empty ()) {
 		if (!import->skipped.empty ()) {
-			ShowAlert ("PowerDAW can't read this as audio:\n" + import->skipped);
+			ShowAlert ("PowerDAW can't read this as audio or MIDI, or it is empty:\n" + import->skipped);
 		}
 		return;
 	}
@@ -277,7 +333,7 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 	status.replace_existing_source = false;
 	status.split_midi_channels     = false;
 	status.import_markers          = false;
-	status.midi_track_name_source  = SMFTrackNumber;
+	status.midi_track_name_source  = SMFTrackName;
 	status.all_done                = false;
 
 	sImport              = std::move (import);
@@ -298,7 +354,7 @@ ShowImport ()
 	if (!sPanel) {
 		BMessage chosen (kMsgImportRefs);
 		sPanel = new BFilePanel (B_OPEN_PANEL, NULL, NULL, B_FILE_NODE, true, &chosen);
-		sPanel->Window ()->SetTitle ("PowerDAW: Import audio");
+		sPanel->Window ()->SetTitle ("PowerDAW: Import");
 		sPanel->SetButtonLabel (B_DEFAULT_BUTTON, "Import");
 	}
 	sPanel->Show ();

@@ -243,6 +243,19 @@ private:
 };
 
 void
+EnableSaveButton (BFilePanel* panel)
+{
+	/* the panel enables Save only once the user types */
+	if (panel->Window ()->Lock ()) {
+		BButton* save = dynamic_cast<BButton*> (panel->Window ()->FindView ("default button"));
+		if (save) {
+			save->SetEnabled (true);
+		}
+		panel->Window ()->Unlock ();
+	}
+}
+
+void
 ShowSaveAs (Session* session)
 {
 	static BFilePanel* panel = NULL;
@@ -255,14 +268,7 @@ ShowSaveAs (Session* session)
 	panel->SetPanelDirectory (Glib::path_get_dirname (folder).c_str ());
 	panel->SetSaveText ((session->name () + " copy").c_str ());
 	panel->Show ();
-	/* it enables Save only once the user types */
-	if (panel->Window ()->Lock ()) {
-		BButton* save = dynamic_cast<BButton*> (panel->Window ()->FindView ("default button"));
-		if (save) {
-			save->SetEnabled (true);
-		}
-		panel->Window ()->Unlock ();
-	}
+	EnableSaveButton (panel);
 }
 
 void

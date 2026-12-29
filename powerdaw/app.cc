@@ -5,6 +5,7 @@
 #include "app.h"
 #include "clipboard.h"
 #include "import.h"
+#include "midi_files.h"
 #include "routing.h"
 #include "midi.h"
 #include "plugins.h"
@@ -726,6 +727,10 @@ App::MessageReceived (BMessage* msg)
 			if (_session) {
 				ImportRefs (_session, msg, NULL, _session->audible_sample ());
 			}
+			break;
+
+		case kMsgSaveMidi:
+			ExportMidi (msg);
 			break;
 
 		case kMsgWindowClosed: {

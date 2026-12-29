@@ -7,8 +7,10 @@
 #include "clipboard.h"
 #include "fades.h"
 #include "import.h"
+#include "midi_files.h"
 #include "routing.h"
 #include "midi.h"
+#include "plugins.h"
 #include "session_save.h"
 #include "tempo.h"
 #include "windows.h"
@@ -70,6 +72,8 @@ enum {
 	kMsgAddMidi    = 'Amid',
 	kMsgAddRegion  = 'Areg',
 	kMsgPianoRoll  = 'Eprl',
+	kMsgExportMidiRegion = 'Emrg',
+	kMsgExportMidiTrack  = 'Emtr',
 	kMsgTrackRec   = 'Krec',
 	kMsgTrackMute  = 'Kmut',
 	kMsgTrackSolo  = 'Ksol',
@@ -769,9 +773,6 @@ public:
 			BPoint                 where = ConvertFromScreen (msg->DropPoint ());
 			int                    row   = where.y < kRulerHeight ? -1 : RowAt (where.y);
 			std::shared_ptr<Track> to    = row < 0 ? NULL : std::dynamic_pointer_cast<Track> (_routes[row]);
-			if (to && to->data_type () != DataType::AUDIO) {
-				to.reset ();
-			}
 			samplepos_t      at      = Sample (where.x);
 			ARDOUR::Session* session = _session;
 			BMessage         refs (*msg);
@@ -973,8 +974,10 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
 	AddSaveItems (file, _session);
 	file->AddSeparatorItem ();
-	file->AddItem (Item ("Import audio…", kMsgShowImport, 'I', 0, be_app));
+	file->AddItem (Item ("Import…", kMsgShowImport, 'I', 0, be_app));
 	file->AddItem (Item ("Export…", kMsgShowExport, 'E', 0, be_app));
+	file->AddItem (Item ("Export MIDI region…", kMsgExportMidiRegion));
+	file->AddItem (Item ("Export MIDI track…", kMsgExportMidiTrack));
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Settings…", kMsgShowSettings, ',', 0, be_app));
 	file->AddSeparatorItem ();
@@ -1473,6 +1476,26 @@ EditorWindow::MessageReceived (BMessage* msg)
 			if (to) {
 				RunInApp ([session, to] { CreateMidiRegion (session, to, session->audible_sample ()); });
 			}
+			break;
+		}
+
+		case kMsgExportMidiRegion: {
+			std::shared_ptr<Region> reg = _timeline->Selected ();
+			if (!reg || reg->data_type () != DataType::MIDI) {
+				Warn ("Select a MIDI region first.");
+				break;
+			}
+			RunInApp ([reg] { ShowExportMidi (NULL, reg); });
+			break;
+		}
+
+		case kMsgExportMidiTrack: { // the one last clicked, else the first
+			std::shared_ptr<Track> from = _timeline->MidiTrackToEdit ();
+			if (!from) {
+				Warn ("The session has no MIDI track.");
+				break;
+			}
+			RunInApp ([from] { ShowExportMidi (from, NULL); });
 			break;
 		}
 
