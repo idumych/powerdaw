@@ -10,8 +10,9 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
-namespace ARDOUR { class Session; class Route; }
+namespace ARDOUR { class Session; class Route; class Stripable; }
 
 class BStringView;
 class BView;
@@ -77,8 +78,14 @@ void RouteMenu (BView*, BPoint where, std::shared_ptr<ARDOUR::Route>);
 /* Track ▸ Add bus…, Rename ▸ and Remove ▸ */
 void AddRoutingItems (BMenu* track_menu, ARDOUR::Session*);
 
+/* a window that asks for a new name; title: "Rename track" */
+void AskForName (std::shared_ptr<ARDOUR::Stripable>, const char* title);
+
 /* on the app thread: removes a track or bus, also while playing */
 void RemoveRoute (ARDOUR::Session&, std::weak_ptr<ARDOUR::Route>);
+
+/* whether a signal from one to the other would come back to where it started */
+bool MakesLoop (std::shared_ptr<ARDOUR::Route> from, std::shared_ptr<ARDOUR::Route> to);
 
 /* on the app thread: 0 is left, 1 is right */
 void PanRoute (std::shared_ptr<ARDOUR::Route>, double azimuth);

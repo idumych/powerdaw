@@ -1,15 +1,17 @@
 /*
- * Native BeAPI front end for Ardour on Renku OS / Haiku: undo for plugins, faders,
- * pan, mute and solo. GPL-2.0-or-later, like the rest of Ardour.
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: undo for plugins, sends,
+ * faders, pan, mute and solo. GPL-2.0-or-later, like the rest of Ardour.
  *
  * A removed plugin isn't deleted, only taken off its track: the undo history keeps it.
  * So undo brings the same one back with everything it had, and the older steps that
- * refer to it (its automation, its parameters) still work.
+ * refer to it (its automation, its parameters) still work. A send is made anew from its
+ * state: steps know sends, like all processors, by their ID.
  */
 #include "undo.h"
 #include "app.h"
 #include "plugins.h"
 #include "routing.h"
+#include "sidechain.h"
 
 #include <algorithm>
 #include <functional>
@@ -20,6 +22,7 @@
 #include "ardour/automation_control.h"
 #include "ardour/automation_list.h"
 #include "ardour/automation_watch.h"
+#include "ardour/internal_send.h"
 #include "ardour/io.h"
 #include "ardour/location.h"
 #include "ardour/playlist.h"
@@ -30,6 +33,8 @@
 #include "ardour/session.h"
 #include "ardour/session_playlists.h"
 #include "ardour/track.h"
+#include "ardour/vca.h"
+#include "ardour/vca_manager.h"
 
 using namespace ARDOUR;
 
@@ -38,7 +43,8 @@ typedef std::shared_ptr<PluginInsert>      InsertPtr;
 typedef std::shared_ptr<Processor>         ProcessorPtr;
 typedef std::shared_ptr<Route>             RoutePtr;
 typedef std::vector<ProcessorPtr>          ProcessorVector;
-typedef std::vector<std::weak_ptr<Processor> > Order;
+typedef std::shared_ptr<Stripable>         StripablePtr; // a route or a group fader
+typedef std::vector<PBD::ID>               Order;
 
 /* ---- the command ------------------------------------------------------------ */
 
@@ -46,14 +52,16 @@ namespace {
 class Step : public PBD::Command
 {
 public:
-	Step (RoutePtr route, std::function<void()> undo, std::function<void()> redo)
+	Step (std::vector<StripablePtr> const& owners, std::function<void()> undo, std::function<void()> redo)
 		: _undo (undo), _redo (redo)
 	{
-		/* the step goes when the track is removed */
-		route->DropReferences.connect_same_thread (*this, [this] {
-			_undo = _redo = NULL; // what they hold on to
-			drop_references ();
-		});
+		/* the step goes when its track is removed, or the bus it sends to */
+		for (StripablePtr const& owner : owners) {
+			owner->DropReferences.connect_same_thread (*this, [this] {
+				_undo = _redo = NULL; // what they hold on to
+				drop_references ();
+			});
+		}
 	}
 
 	void operator() () override { Run (_redo); }
@@ -73,18 +81,24 @@ private:
 };
 }
 
+void
+AddStep (std::vector<StripablePtr> const& owners, std::string const& name, std::function<void()> undo, std::function<void()> redo)
+{
+	Session* session = App::Get ()->Session ();
+	session->begin_reversible_command (name);
+	session->commit_reversible_command (new Step (owners, undo, redo));
+	session->set_dirty ();
+}
+
 static void
 AddStep (RoutePtr route, std::string const& name, std::function<void()> undo, std::function<void()> redo)
 {
-	Session& session = route->session ();
-	session.begin_reversible_command (name);
-	session.commit_reversible_command (new Step (route, undo, redo));
-	session.set_dirty ();
+	AddStep (std::vector<StripablePtr> { route }, name, undo, redo);
 }
 
-/* the track or bus a control is on: none if its plugin was removed */
-static RoutePtr
-RouteOf (ControlPtr c)
+/* the track, bus or group fader a control is on: none if its plugin was removed */
+static StripablePtr
+OwnerOf (ControlPtr c)
 {
 	Session* session = App::Get ()->Session ();
 	if (c && session) {
@@ -93,8 +107,21 @@ RouteOf (ControlPtr c)
 				return r;
 			}
 		}
+		for (auto const& v : session->vca_manager ().vcas ()) {
+			if (v->automation_control (c->id ()) == c) {
+				return v;
+			}
+		}
 	}
-	return RoutePtr ();
+	return StripablePtr ();
+}
+
+static ControlPtr
+FindControl (std::weak_ptr<Stripable> owner, PBD::ID const& id)
+{
+	StripablePtr s     = owner.lock ();
+	RoutePtr     route = std::dynamic_pointer_cast<Route> (s);
+	return route ? route->automation_control_recurse (id) : s ? s->automation_control (id) : ControlPtr ();
 }
 
 /* ---- adding, removing, moving --------------------------------------------------- */
@@ -112,14 +139,24 @@ Visible (RoutePtr route)
 	return out;
 }
 
-/* what was behind p in order and is still there; NULL: p was the last */
-static ProcessorPtr
-Next (RoutePtr route, ProcessorPtr p, Order const& order)
+static Order
+VisibleIDs (RoutePtr route)
 {
-	auto i = std::find_if (order.begin (), order.end (), [&] (std::weak_ptr<Processor> const& w) { return w.lock () == p; });
+	Order out;
+	for (ProcessorPtr const& p : Visible (route)) {
+		out.push_back (p->id ());
+	}
+	return out;
+}
+
+/* what was behind id in order and is still there; NULL: it was the last */
+static ProcessorPtr
+Next (RoutePtr route, PBD::ID const& id, Order const& order)
+{
+	auto i = std::find (order.begin (), order.end (), id);
 	while (i != order.end () && ++i != order.end ()) {
-		ProcessorPtr next = i->lock ();
-		if (next && route->processor_by_id (next->id ())) {
+		ProcessorPtr next = route->processor_by_id (*i);
+		if (next) {
 			return next;
 		}
 	}
@@ -167,18 +204,12 @@ public:
 		if (!route || !route->processor_by_id (_insert->id ())) {
 			return 0;
 		}
-		Order                                                           order;
-		std::vector<std::pair<uint32_t, std::vector<std::string> > > side_chain;
-		for (ProcessorPtr const& p : Visible (route)) {
-			order.push_back (p);
-		}
-		for (uint32_t n = 0; n < _insert->sidechain_input_ports ().n_total (); ++n) {
-			std::vector<std::string> from;
-			_insert->sidechain_input ()->nth (n)->get_connections (from);
-			side_chain.push_back (std::make_pair (n, from));
-		}
+		const Order          order      = VisibleIDs (route);
+		const SideChainInput side_chain = SideChainOf (_insert);
+		SetSideChain (_insert, SideChainInput ()); // or the engine removes the sends some time later
 		int rv = route->remove_processor (_insert, NULL, true, true);
 		if (rv != 0) {
+			SetSideChain (_insert, side_chain);
 			return rv;
 		}
 		_order      = order;
@@ -204,14 +235,10 @@ public:
 		_insert->set_block_size (session.get_block_size ());
 		_insert->set_loop (session.get_play_loop () ? session.locations ()->auto_loop_location () : NULL);
 		_insert->flush (); // no echoes from when it was removed
-		if (route->add_processor (_insert, Next (route, _insert, _order), NULL, false) != 0) { // bypassed if it was
+		if (route->add_processor (_insert, Next (route, _insert->id (), _order), NULL, false) != 0) { // bypassed if it was
 			return false;
 		}
-		for (auto const& port : _side_chain) {
-			for (std::string const& from : port.second) {
-				_insert->sidechain_input ()->connect (_insert->sidechain_input ()->nth (port.first), from);
-			}
-		}
+		SetSideChain (_insert, _side_chain);
 		for (auto const& c : _insert->controls ()) {
 			ControlPtr ac = std::dynamic_pointer_cast<AutomationControl> (c.second);
 			if (ac && ac->alist () && ac->automation_state () == Write) {
@@ -224,10 +251,10 @@ public:
 	std::string Name () const { return _insert->display_name (); }
 
 private:
-	std::weak_ptr<Route>                                         _route;
-	InsertPtr                                                    _insert;
-	Order                                                        _order; // of the track when it was removed
-	std::vector<std::pair<uint32_t, std::vector<std::string> > > _side_chain; // its connections
+	std::weak_ptr<Route> _route;
+	InsertPtr            _insert;
+	Order                _order; // of the track when it was removed
+	SideChainInput       _side_chain;
 };
 }
 
@@ -275,29 +302,143 @@ RemovePluginStep (RoutePtr route, InsertPtr insert)
 bool
 MoveProcessorStep (RoutePtr route, ProcessorPtr what, ProcessorPtr before)
 {
-	ProcessorVector old = Visible (route);
-	if (std::find (old.begin (), old.end (), what) == old.end ()) {
+	const Order from = VisibleIDs (route);
+	if (std::find (from.begin (), from.end (), what->id ()) == from.end ()) {
 		return true; // removed meanwhile
 	}
 	if (!Reorder (route, what, before)) {
 		return false;
 	}
-	ProcessorVector now = Visible (route);
-	if (now == old) {
+	if (VisibleIDs (route) == from) {
 		return true;
 	}
-	std::weak_ptr<Route>     wr = route;
-	std::weak_ptr<Processor> wp = what;
-	auto                     to = [wr, wp] (Order const& order) {
+	std::weak_ptr<Route> wr = route;
+	const PBD::ID        id = what->id ();
+	auto                 to = [wr, id] (Order const& order) {
 		RoutePtr     route = wr.lock ();
-		ProcessorPtr p     = wp.lock ();
-		if (route && p && route->processor_by_id (p->id ()) && !Reorder (route, p, Next (route, p, order))) {
+		ProcessorPtr p     = route ? route->processor_by_id (id) : ProcessorPtr ();
+		if (p && !Reorder (route, p, Next (route, id, order))) {
 			Warn ("The plugin can't be moved back: its inputs and outputs don't fit its new neighbours.");
 		}
 	};
-	Order from (old.begin (), old.end ()), then (now.begin (), now.end ());
+	const Order then = VisibleIDs (route);
 	AddStep (route, "move " + what->display_name (), [to, from] { to (from); }, [to, then] { to (then); });
 	return true;
+}
+
+/* ---- sends ------------------------------------------------------------------- */
+
+namespace {
+/* A send to a bus. The bus keeps a list of its sends, so one that was removed can't wait
+ * in the history as plugins do: it's made anew, with the same IDs and settings. */
+class KeptSend
+{
+public:
+	KeptSend (RoutePtr route, std::shared_ptr<InternalSend> send) : _route (route), _bus (send->target_route ()), _id (send->id ()) {}
+
+	int Remove ()
+	{
+		RoutePtr     route = _route.lock ();
+		ProcessorPtr send  = route ? route->processor_by_id (_id) : ProcessorPtr ();
+		if (!send) {
+			return 0;
+		}
+		std::shared_ptr<XMLNode> state (&send->get_state ());
+		state->remove_property ("bitslot"); // its number: another send can have it by now, a new one is as good
+		const Order              order = VisibleIDs (route);
+		int                      rv    = route->remove_processor (send);
+		if (rv == 0) {
+			_state = state;
+			_order = order;
+		}
+		return rv;
+	}
+
+	/* false if that isn't possible any more */
+	bool PutBack ()
+	{
+		RoutePtr route = _route.lock (), bus = _bus.lock ();
+		if (!route || !bus || !_state || route->internal_send_for (bus)) {
+			return true;
+		}
+		if (MakesLoop (route, bus)) {
+			return false; // connections made meanwhile
+		}
+		std::shared_ptr<InternalSend> send;
+		{
+			/* as the engine does it when it loads a session */
+			PBD::Mutex::Lock lm (AudioEngine::instance ()->process_lock ());
+			send.reset (new InternalSend (route->session (), route->pannable (), route->mute_master (), route, RoutePtr (), Delivery::Aux, true));
+			if (send->set_state (*_state, PBD::Stateful::current_state_version) != 0) {
+				return false;
+			}
+		}
+		return route->add_processor (send, Next (route, _id, _order), NULL, false) == 0;
+	}
+
+	std::string Name () const
+	{
+		RoutePtr bus = _bus.lock ();
+		return bus ? bus->name () : "";
+	}
+
+private:
+	std::weak_ptr<Route>     _route, _bus;
+	const PBD::ID            _id;
+	std::shared_ptr<XMLNode> _state;
+	Order                    _order;
+};
+}
+
+static void
+SendStep (std::shared_ptr<KeptSend> kept, RoutePtr route, RoutePtr bus, bool added)
+{
+	auto remove = [kept] {
+		if (kept->Remove () != 0) {
+			Warn (("The send to \"" + kept->Name () + "\" couldn't be removed. Stop recording first.").c_str ());
+		}
+	};
+	auto put_back = [kept] {
+		if (!kept->PutBack ()) {
+			Warn (("The send to \"" + kept->Name () + "\" couldn't be put back: it would make a loop, or the track is recording.").c_str ());
+		}
+	};
+	if (added) {
+		AddStep ({ route, bus }, "add send to " + kept->Name (), remove, put_back);
+	} else {
+		AddStep ({ route, bus }, "remove send to " + kept->Name (), put_back, remove);
+	}
+}
+
+std::shared_ptr<Send>
+AddSendStep (RoutePtr route, RoutePtr bus, double gain)
+{
+	std::shared_ptr<Send> send = route->internal_send_for (bus);
+	if (send) {
+		return send;
+	}
+	route->session ().add_internal_send (bus, route->before_processor_for_placement (PostFader), route);
+	std::shared_ptr<InternalSend> added = std::dynamic_pointer_cast<InternalSend> (route->internal_send_for (bus));
+	if (added) {
+		added->gain_control ()->set_value (gain, PBD::Controllable::NoGroup);
+		SendStep (std::make_shared<KeptSend> (route, added), route, bus, true);
+	}
+	return added;
+}
+
+int
+RemoveSendStep (RoutePtr route, std::shared_ptr<InternalSend> send)
+{
+	RoutePtr bus = send->target_route ();
+	if (!bus || !route->processor_by_id (send->id ())) {
+		return 0; // removed meanwhile
+	}
+	std::shared_ptr<KeptSend> kept = std::make_shared<KeptSend> (route, send);
+	int                       rv   = kept->Remove ();
+	if (rv == 0) {
+		SendStep (kept, route, bus, false);
+	}
+	return rv;
 }
 
 /* ---- settings ----------------------------------------------------------------- */
@@ -347,9 +488,11 @@ BypassStep (ProcessorPtr p, bool bypass)
 			return;
 		}
 	}
-	std::weak_ptr<Processor> w   = p;
-	auto                     set = [w] (bool on) {
-		ProcessorPtr p = w.lock ();
+	std::weak_ptr<Route> wr  = route;
+	const PBD::ID        id  = p->id ();
+	auto                 set = [wr, id] (bool on) {
+		RoutePtr     route = wr.lock ();
+		ProcessorPtr p     = route ? route->processor_by_id (id) : ProcessorPtr ();
 		if (p) {
 			p->enable (on);
 		}
@@ -465,18 +608,33 @@ PluginOf (RoutePtr route, ControlPtr c)
 }
 
 static double
-Width (RoutePtr route, ControlPtr c)
+Width (StripablePtr s, ControlPtr c)
 {
-	return route && c == route->pan_azimuth_control () && route->pan_width_control () ? route->pan_width_control ()->get_value () : 0;
+	return s && c == s->pan_azimuth_control () && s->pan_width_control () ? s->pan_width_control ()->get_value () : 0;
+}
+
+/* what set_value takes: a mute or solo of its own, whatever its group faders do */
+static double
+Value (ControlPtr c)
+{
+	return c->toggled () ? c->get_save_value () : c->get_value ();
 }
 
 ControlStep::ControlStep (ControlPtr c)
-	: _control (c)
-	, _route (RouteOf (c))
-	, _value (c->get_value ())
-	, _width (Width (_route.lock (), c))
 {
-	InsertPtr insert = PluginOf (_route.lock (), c);
+	std::vector<ControlPtr> all { c };
+	for (ControlPtr const& other : c->grouped_controls ()) { // a track group sets them too
+		if (other != c) {
+			all.push_back (other);
+		}
+	}
+	for (ControlPtr const& each : all) {
+		StripablePtr owner = OwnerOf (each);
+		if (owner) {
+			_before.push_back ({ owner, each->id (), Value (each), Width (owner, each) });
+		}
+	}
+	InsertPtr insert = _before.empty () ? InsertPtr () : PluginOf (std::dynamic_pointer_cast<Route> (_before[0].owner.lock ()), c);
 	if (insert) {
 		_untouched = std::make_shared<Untouched> (insert);
 	}
@@ -485,38 +643,53 @@ ControlStep::ControlStep (ControlPtr c)
 void
 ControlStep::Done (double const* value)
 {
-	ControlPtr c     = _control.lock ();
-	RoutePtr   route = _route.lock ();
-	/* automated controls play, or record: those steps are the engine's */
-	if (!c || !route || (c->alist () && c->automation_state () != Off)) {
+	std::vector<Setting>      before, after;
+	std::vector<StripablePtr> owners;
+	std::string               name;
+	for (Setting const& was : _before) {
+		StripablePtr owner = was.owner.lock ();
+		ControlPtr   c     = FindControl (owner, was.id);
+		/* automated controls play, or record: those steps are the engine's */
+		if (!c || (c->alist () && c->automation_state () != Off)) {
+			continue;
+		}
+		Setting now = was;
+		now.value   = value && (c->toggled () || &was == &_before[0]) ? *value : Value (c);
+		now.width   = Width (owner, c);
+		if (now.value == was.value && now.width == was.width) {
+			continue;
+		}
+		before.push_back (was);
+		after.push_back (now);
+		if (owners.empty ()) {
+			owners.push_back (owner); // the step goes with the one that was touched
+			name = c->name ();
+		}
+	}
+	if (before.empty ()) {
 		return;
 	}
-	const double now   = value ? *value : c->get_value ();
-	const double width = Width (route, c);
-	if (now == _value && width == _width) {
-		return;
-	}
-	std::weak_ptr<AutomationControl> wc  = _control;
-	std::weak_ptr<Route>             wr  = _route;
-	auto                             set = [wc, wr] (double value, double width) {
-		ControlPtr c     = wc.lock ();
-		RoutePtr   route = wr.lock ();
-		if (!c || !route) {
-			return;
-		}
-		if (c != route->pan_azimuth_control ()) {
-			c->set_value (value, PBD::Controllable::NoGroup);
-			return;
-		}
-		PanRoute (route, value);
-		if (route->pan_width_control ()) {
-			route->pan_width_control ()->set_value (width, PBD::Controllable::NoGroup);
+	auto set = [] (std::vector<Setting> const& all) {
+		for (Setting const& s : all) {
+			ControlPtr c     = FindControl (s.owner, s.id);
+			RoutePtr   route = std::dynamic_pointer_cast<Route> (s.owner.lock ());
+			if (!c) {
+				continue;
+			}
+			if (!route || c != route->pan_azimuth_control ()) {
+				c->set_value (s.value, PBD::Controllable::NoGroup);
+				continue;
+			}
+			PanRoute (route, s.value);
+			if (route->pan_width_control ()) {
+				route->pan_width_control ()->set_value (s.width, PBD::Controllable::NoGroup);
+			}
 		}
 	};
-	AddStep (route, "change " + c->name (), [=, v = _value, w = _width, untouched = _untouched] {
-		set (v, w);
+	AddStep (owners, "change " + name, [set, before, untouched = _untouched] {
+		set (before);
 		if (untouched) {
 			untouched->Restore ();
 		}
-	}, [=] { set (now, width); });
+	}, [set, after] { set (after); });
 }

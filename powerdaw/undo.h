@@ -1,17 +1,25 @@
 /*
- * Native BeAPI front end for Ardour on Renku OS / Haiku: undo for plugins, faders,
- * pan, mute and solo. GPL-2.0-or-later, like the rest of Ardour.
+ * Native BeAPI front end for Ardour on Renku OS / Haiku: undo for plugins, sends,
+ * faders, pan, mute and solo. GPL-2.0-or-later, like the rest of Ardour.
  */
 #pragma once
 
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
-namespace ARDOUR { class AutomationControl; class PluginInsert; class Processor; class Route; class Track; class Variant; }
+#include "pbd/id.h"
+
+namespace ARDOUR { class AutomationControl; class InternalSend; class PluginInsert; class Processor; class Route; class Send; class Stripable; class Track; class Variant; }
 
 /* All on the app thread. Each makes one step in the session's undo history, between the
  * region edits. The steps last until the session is closed: they aren't saved with it. */
+
+/* A step that calls undo and redo, which must not make steps themselves. It goes when one of
+ * its owners is removed. */
+void AddStep (std::vector<std::shared_ptr<ARDOUR::Stripable> > const& owners, std::string const& name,
+              std::function<void()> undo, std::function<void()> redo);
 
 /* Route::add_processor and remove_processor, and their results */
 int AddPluginStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::PluginInsert>);
@@ -21,6 +29,9 @@ int RemovePluginStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::Pl
 bool MoveProcessorStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::Processor> what,
                         std::shared_ptr<ARDOUR::Processor> before);
 
+/* a send behind the fader; the one there is if the bus has one already, NULL if it can't be added */
+std::shared_ptr<ARDOUR::Send> AddSendStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::Route> bus, double gain);
+int RemoveSendStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::InternalSend>);
 void BypassStep (std::shared_ptr<ARDOUR::Processor>, bool bypass);
 
 /* false if the preset could not be loaded */
@@ -35,6 +46,7 @@ void PlaylistStep (std::shared_ptr<ARDOUR::Track>, std::string const& name, std:
 class Untouched;
 
 /* A control's value from before a change to after it: a whole drag of a slider, a click.
+ * With it those of the other tracks in its group, if that shares the control.
  * Call before the change, then Done after it. */
 class ControlStep
 {
@@ -44,9 +56,12 @@ public:
 	void Done (double const* value = NULL);
 
 private:
-	std::weak_ptr<ARDOUR::AutomationControl> _control;
-	std::weak_ptr<ARDOUR::Route>             _route;
-	double                                   _value;
-	double                                   _width; // of the panner, which moves with the position
+	struct Setting {
+		std::weak_ptr<ARDOUR::Stripable> owner;
+		PBD::ID                          id;
+		double                           value;
+		double                           width; // of the panner, which moves with the position
+	};
+	std::vector<Setting>       _before; // the control's own first
 	std::shared_ptr<Untouched>               _untouched; // of its plugin
 };

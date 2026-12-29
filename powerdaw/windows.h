@@ -120,7 +120,7 @@ private:
 	BView*           _header_group;
 	std::vector<TrackHeader*> _header_views;
 	std::vector<LaneHeader*>  _lane_views;
-	std::map<std::shared_ptr<ARDOUR::Route>, std::shared_ptr<AutomationLane> > _lanes; // the ones shown
+	std::map<std::shared_ptr<ARDOUR::Route>, std::vector<std::shared_ptr<AutomationLane> > > _lanes; // the ones shown
 	RouteVector      _routes;
 	bool             _was_dirty;
 	uint64           _region_signature;
