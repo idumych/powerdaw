@@ -85,7 +85,7 @@ public:
 
 private:
 	bool StartEngine (uint32 rate);
-	void OpenSession (const std::string& folder);
+	void OpenSession (const std::string& path);
 	void CreateSession (const std::string& name, const std::string& folder, uint32 rate);
 	bool CloseSession (bool ask);
 	void SessionReady (ARDOUR::Session*, const std::string& folder);

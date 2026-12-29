@@ -236,14 +236,11 @@ App::ArgvReceived (int32 argc, char** argv)
 {
 	if (argc > 1) {
 		BPath path (argv[argc - 1]);
-		if (BEntry (path.Path ()).IsFile ()) {
-			path.GetParent (&path); // a .ardour file opens the folder it is in
-		}
-		std::string folder = path.Path () ? path.Path () : argv[argc - 1];
+		std::string session = path.Path () ? path.Path () : argv[argc - 1];
 		if (_editor || _start) {
-			OpenSession (folder);
+			OpenSession (session);
 		} else {
-			_argv_session = folder; // opened in ReadyToRun
+			_argv_session = session; // opened in ReadyToRun
 		}
 	}
 }
@@ -259,12 +256,6 @@ App::RefsReceived (BMessage* msg)
 	BPath  path;
 	entry.GetPath (&path);
 	std::string p = path.Path ();
-	/* a .ardour file opens the folder it is in */
-	if (!entry.IsDirectory ()) {
-		BPath parent;
-		path.GetParent (&parent);
-		p = parent.Path ();
-	}
 	if (_start || _editor) {
 		OpenSession (p);
 	} else {
@@ -377,12 +368,30 @@ App::StartEngine (uint32 rate)
 }
 
 void
-App::OpenSession (const std::string& folder)
+App::OpenSession (const std::string& path)
 {
+	/* a session folder, or one .ardour file (snapshot) in it */
+	std::string folder = path;
+	std::string state;
+	if (Glib::file_test (path, Glib::FILE_TEST_IS_REGULAR)) {
+		size_t const suffix = strlen (statefile_suffix);
+		if (path.size () <= suffix || path.compare (path.size () - suffix, std::string::npos, statefile_suffix) != 0) {
+			std::string text = "\"" + Glib::path_get_basename (path) + "\" isn't an Ardour session. Choose a session folder or a file ending in .ardour.";
+			Alert (text.c_str ());
+			if (!_session) {
+				ShowStart ();
+			}
+			return;
+		}
+		folder = Glib::path_get_dirname (path);
+		state  = Glib::path_get_basename (path.substr (0, path.size () - suffix));
+	}
 	if (_session && !CloseSession (true)) {
 		return;
 	}
-	std::string state = Session::get_snapshot_from_instant (folder);
+	if (state.empty ()) {
+		state = Session::get_snapshot_from_instant (folder);
+	}
 	if (state.empty ()) {
 		state = PBD::basename_nosuffix (folder);
 		/* the snapshot needn't be named after its folder: take the only one there */
@@ -620,7 +629,7 @@ App::MessageReceived (BMessage* msg)
 
 		case kMsgOpenSession:
 			if (!_open_panel) {
-				_open_panel = new BFilePanel (B_OPEN_PANEL, NULL, NULL, B_DIRECTORY_NODE, false);
+				_open_panel = new BFilePanel (B_OPEN_PANEL, NULL, NULL, B_FILE_NODE | B_DIRECTORY_NODE, false);
 				_open_panel->Window ()->SetTitle ("PowerDAW: Open session");
 				_open_panel->SetButtonLabel (B_DEFAULT_BUTTON, "Open");
 			}

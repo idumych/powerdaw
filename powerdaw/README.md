@@ -20,7 +20,7 @@ ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 
 | Area | State | Notes |
 |---|---|---|
-| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (folder panel), Save, Close, Quit; save prompt on close; recent sessions, window frames and the chosen backend kept in `~/config/settings/PowerDAW_settings`; File ▸ Settings… (also on the start window) picks the audio backend (Media Kit by default); Help ▸ About PowerDAW |
+| App, sessions | Works | Start window with recent sessions; File ▸ New session…, Open session… (a session folder or a `.ardour` file in it), Save, Close, Quit; save prompt on close; recent sessions, window frames and the chosen backend kept in `~/config/settings/PowerDAW_settings`; File ▸ Settings… (also on the start window) picks the audio backend (Media Kit by default); Help ▸ About PowerDAW |
 | Editor: transport | Works | Go to start, Play, Stop, Record, Loop (makes a loop range if there is none); Space and Home; a bars\|beats + timecode clock |
 | Editor: tracks | Works | Name, Record, Mute, Solo, gain; Track ▸ Add audio track… (mono/stereo, count), Add MIDI track… (with an instrument); headers and rows scroll together (scroll bar or wheel) under a fixed ruler |
 | Editor: timeline | Works | Ruler, regions as named rectangles, playhead that follows while rolling, click to move the playhead, horizontal scrolling; View ▸ Zoom in/out (Alt++, Alt+-) around the playhead, Alt+wheel around the pointer, with a ruler that adapts to the zoom |
