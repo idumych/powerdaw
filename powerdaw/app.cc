@@ -699,6 +699,12 @@ App::MessageReceived (BMessage* msg)
 			}
 			break;
 
+		case kMsgCleanUp:
+			if (_session) {
+				CleanUpFiles (_session);
+			}
+			break;
+
 		case kMsgShowSaveAs:
 			if (_session) {
 				ShowSaveAs (_session);

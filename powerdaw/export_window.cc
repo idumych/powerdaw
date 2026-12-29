@@ -11,6 +11,7 @@
 #include "windows.h"
 
 #include <Alert.h>
+#include <Roster.h>
 #include <Button.h>
 #include <Entry.h>
 #include <FilePanel.h>
@@ -65,6 +66,7 @@ using namespace ARDOUR;
 enum {
 	kMsgExport         = 'Xexp',
 	kMsgChooseFolder   = 'Xfld',
+	kMsgOpenFolder     = 'Xopf',
 	kMsgPulse          = 'Xpls',
 	kMsgFormChanged    = 'Xfrm',
 	kMsgRange          = 'Xrng', // "start", "end": int64 samples
@@ -447,6 +449,7 @@ private:
 	void Pulse ();
 	void FormChanged ();
 	void SetRange (samplepos_t start, samplepos_t end);
+	int32 Ask (BAlert* alert);
 	void ShowAlert (std::string const& text);
 
 	BTextControl*   _name;
@@ -460,6 +463,8 @@ private:
 	BStatusBar*     _bar;
 	BString         _idle_text; // what gets exported
 	BButton*        _cancel;
+	BButton*        _open;
+	BString         _exported; // the folder of the last export
 	BButton*        _export;
 	BFilePanel*     _panel;
 	BMessageRunner* _runner;
@@ -537,6 +542,8 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 	_cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
 	_export = new BButton ("export", "Export", new BMessage (kMsgExport));
 	_export->MakeDefault (true);
+	_open = new BButton ("open", "Open folder", new BMessage (kMsgOpenFolder));
+	_open->SetEnabled (false); // until there is something in it
 
 	BLayoutBuilder::Group<> (this, B_VERTICAL)
 		.SetInsets (B_USE_WINDOW_INSETS)
@@ -555,6 +562,7 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 		.End ()
 		.Add (_bar)
 		.AddGroup (B_HORIZONTAL)
+			.Add (_open)
 			.AddGlue ()
 			.Add (_cancel)
 			.Add (_export)
@@ -572,12 +580,23 @@ ExportWindow::~ExportWindow ()
 	delete _panel;
 }
 
+/* This window is as modal as an alert: a click on it would cover the alert it waits for,
+ * and neither would answer. So it's a normal one meanwhile. */
+int32
+ExportWindow::Ask (BAlert* alert)
+{
+	SetFeel (B_NORMAL_WINDOW_FEEL);
+	int32 answer = alert->Go ();
+	SetFeel (B_MODAL_APP_WINDOW_FEEL);
+	return answer;
+}
+
 void
 ExportWindow::ShowAlert (std::string const& text)
 {
 	BAlert* alert = new BAlert ("Export", text.c_str (), "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 	alert->SetFlags (alert->Flags () | B_CLOSE_ON_ESCAPE);
-	alert->Go ();
+	Ask (alert);
 }
 
 void
@@ -718,6 +737,18 @@ ExportWindow::MessageReceived (BMessage* msg)
 			FormChanged ();
 			break;
 
+		case kMsgOpenFolder: {
+			entry_ref ref;
+			status_t  err = get_ref_for_path (_exported, &ref);
+			if (err == B_OK) {
+				err = be_roster->Launch (&ref);
+			}
+			if (err != B_OK && err != B_ALREADY_RUNNING) { // Tracker is
+				ShowAlert ("The folder could not be opened.");
+			}
+			break;
+		}
+
 		case kMsgRange:
 			SetRange (msg->GetInt64 ("start", 0), msg->GetInt64 ("end", 0));
 			break;
@@ -765,7 +796,7 @@ ExportWindow::MessageReceived (BMessage* msg)
 			                     : "These files are already in the folder. Do you want to replace them?\n");
 			BAlert* alert = new BAlert ("Export", text, "Cancel", "Replace", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 			alert->SetShortcut (0, B_ESCAPE);
-			if (alert->Go () == 1) {
+			if (Ask (alert) == 1) {
 				Export (true);
 			}
 			break;
@@ -807,6 +838,8 @@ ExportWindow::MessageReceived (BMessage* msg)
 				}
 				_bar->SetTo (1, done);
 				_cancel->SetLabel ("Close");
+				_exported = _folder->Text ();
+				_open->SetEnabled (true);
 			} else {
 				_bar->SetText ("Export cancelled");
 			}

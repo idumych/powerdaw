@@ -105,6 +105,8 @@ private:
 	void Pulse ();
 	void RebuildTracks ();
 	void UpdateTitle ();
+	void DragTrack (int32 index, float screen_y, bool drop);
+	void ShowStart ();
 
 	ARDOUR::Session* _session;
 	BMessageRunner*  _runner;
@@ -126,6 +128,7 @@ private:
 	std::map<std::shared_ptr<ARDOUR::Route>, std::vector<std::shared_ptr<AutomationLane> > > _lanes; // the ones shown
 	RouteVector      _routes;
 	uint64           _region_signature;
+	int64            _last_pos = 0; // of the playhead
 };
 
 /* Views that a window has replaced. A menu field's tracking thread needs the window's lock
@@ -174,4 +177,5 @@ private:
 	std::vector<MixerStrip*> _strip_views;
 	OldViews         _old;
 	RouteVector      _routes;
+	BMenuItem*       _narrow; // View ▸ Narrow strips
 };

@@ -13,6 +13,8 @@
 
 #include <Button.h>
 #include <LayoutBuilder.h>
+#include <MenuBar.h>
+#include <MenuItem.h>
 #include <MessageRunner.h>
 #include <ScrollBar.h>
 #include <ScrollView.h>
@@ -37,6 +39,7 @@ enum {
 	kMsgMixPan   = 'Mpan',
 	kMsgMixMute  = 'Mmut',
 	kMsgMixSolo  = 'Msol',
+	kMsgNarrow   = 'Mnar',
 };
 
 /* Peak meter, one bar per output channel, -60…+6 dBFS. */
@@ -93,10 +96,13 @@ private:
 	float  _level[2];
 };
 
+static const float kNarrow = 56; // what is in a narrow strip
+
 class MixerStrip : public BView
 {
 public:
-	MixerStrip (std::shared_ptr<Route> route, int32 index, BHandler* target)
+	/* narrow: without routing, monitoring, groups and plugins */
+	MixerStrip (std::shared_ptr<Route> route, int32 index, BHandler* target, bool narrow)
 		: BView ("strip", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE)
 		, _route (route)
 		, _target (target)
@@ -107,40 +113,61 @@ public:
 		_name = NewRouteName (route);
 		_name->SetFont (be_bold_font);
 		_name->SetAlignment (B_ALIGN_CENTER);
-		_name->SetExplicitMaxSize (BSize (110, B_SIZE_UNSET));
+		_name->SetExplicitMaxSize (BSize (narrow ? kNarrow : 110, B_SIZE_UNSET));
+		if (narrow) {
+			_name->SetExplicitMinSize (BSize (kNarrow, B_SIZE_UNSET));
+			_name->SetToolTip (route->name ().c_str ());
+		}
 
-		_processors = new ProcessorBox (route);
+		_processors = narrow ? NULL : new ProcessorBox (route);
 
 		_pan = new TouchSlider ("pan", NULL, Msg (kMsgMixPan, index), 0, 100, B_HORIZONTAL, B_TRIANGLE_THUMB);
 		_pan->SetModificationMessage (Msg (kMsgMixPan, index));
 		_pan->SetControl (route->pan_azimuth_control ());
-		_pan->SetLimitLabels ("L", "R");
+		if (narrow) {
+			_pan->SetExplicitMinSize (BSize (kNarrow, B_SIZE_UNSET));
+			_pan->SetExplicitMaxSize (BSize (kNarrow, B_SIZE_UNSET));
+			_pan->SetToolTip ("Pan");
+		} else {
+			_pan->SetLimitLabels ("L", "R");
+		}
 		_pan->SetEnabled (route->pan_azimuth_control () != NULL);
 
 		_gain = new TouchSlider ("fader", NULL, Msg (kMsgMixGain, index), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
 		_gain->SetModificationMessage (Msg (kMsgMixGain, index));
 		_gain->SetControl (route->gain_control ());
-		_gain->SetLimitLabels ("-inf", "+6 dB");
+		if (!narrow) {
+			_gain->SetLimitLabels ("-inf", "+6 dB");
+		}
 		_gain->SetExplicitMinSize (BSize (B_SIZE_UNSET, 160));
 
 		_meter = new MeterView ();
 		_db    = new BStringView ("db", "0.0 dB");
 		_db->SetAlignment (B_ALIGN_CENTER);
 
-		_mute = Toggle ("mute", "Mute", kMsgMixMute, index);
-		_solo = Toggle ("solo", "Solo", kMsgMixSolo, index);
+		_mute = Toggle ("mute", narrow ? "M" : "Mute", kMsgMixMute, index);
+		_solo = Toggle ("solo", narrow ? "S" : "Solo", kMsgMixSolo, index);
 		if (route->is_master ()) {
 			_solo->SetEnabled (false);
 		}
 
-		BLayoutBuilder::Group<> (this, B_VERTICAL, B_USE_SMALL_SPACING)
-			.SetInsets (B_USE_SMALL_SPACING)
-			.Add (_name)
-			.Add (NewRoutingView (route))
-			.Add (NewMonitorMenu (route))
-			.Add (NewGroupsView (route))
-			.Add (_processors)
-			.Add (_pan)
+		if (narrow) {
+			_mute->SetToolTip ("Mute");
+			_solo->SetToolTip ("Solo");
+			for (BButton* b : { _mute, _solo }) {
+				b->SetExplicitSize (BSize (kNarrow / 2 - 1, B_SIZE_UNSET));
+			}
+		}
+
+		BLayoutBuilder::Group<> layout (this, B_VERTICAL, B_USE_SMALL_SPACING);
+		layout.SetInsets (narrow ? 4 : B_USE_SMALL_SPACING, B_USE_SMALL_SPACING).Add (_name);
+		if (!narrow) {
+			layout.Add (NewRoutingView (route))
+				.Add (NewMonitorMenu (route))
+				.Add (NewGroupsView (route))
+				.Add (_processors);
+		}
+		layout.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
 				.Add (_gain)
 				.AddGroup (B_VERTICAL, 1)
@@ -153,7 +180,7 @@ public:
 				.Add (_mute)
 				.Add (_solo)
 			.End ();
-		SetExplicitMaxSize (BSize (130, B_SIZE_UNLIMITED));
+		SetExplicitMaxSize (BSize (narrow ? kNarrow + 9 : 130, B_SIZE_UNLIMITED));
 		Sync ();
 	}
 
@@ -185,7 +212,9 @@ public:
 			db[i] = _route->peak_meter ()->meter_level (midi + i, MeterPeak);
 		}
 		_meter->Set (n, db);
-		_processors->Sync ();
+		if (_processors) {
+			_processors->Sync ();
+		}
 
 		double gain = _route->gain_control ()->get_value ();
 		if (system_time () - _last_user > 500000) {
@@ -259,8 +288,10 @@ private:
 	BButton*     _solo;
 };
 
+static const char* const kNarrowSetting = "narrow_strips";
+
 MixerWindow::MixerWindow (ARDOUR::Session* session)
-	: BWindow (BRect (120, 120, 700, 520), "Mixer", B_TITLED_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
+	: BWindow (BRect (120, 120, 700, 520), "Mixer", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 	, _session (session)
 	, _runner (NULL)
 {
@@ -272,14 +303,22 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 	BScrollView* scroll = new BScrollView ("strips", strips, 0, true, false, B_NO_BORDER);
 	scroll->SetExplicitMinSize (BSize (170, B_SIZE_UNSET));
 	_hscroll = scroll->ScrollBar (B_HORIZONTAL);
-	BLayoutBuilder::Group<> (this, B_HORIZONTAL, 0)
-		.Add (scroll)
-		.Add (new BSeparatorView (B_VERTICAL))
-		.AddGroup (B_VERTICAL, 0)
-			.AddGroup (B_HORIZONTAL, 0)
-				.GetLayout (&_master)
+	BMenuBar* bar  = new BMenuBar ("menu");
+	BMenu*    view = new BMenu ("View");
+	view->AddItem (_narrow = new BMenuItem ("Narrow strips", new BMessage (kMsgNarrow)));
+	_narrow->SetMarked (App::Get ()->Settings ().GetBool (kNarrowSetting, false));
+	bar->AddItem (view);
+	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
+		.Add (bar)
+		.AddGroup (B_HORIZONTAL, 0)
+			.Add (scroll)
+			.Add (new BSeparatorView (B_VERTICAL))
+			.AddGroup (B_VERTICAL, 0)
+				.AddGroup (B_HORIZONTAL, 0)
+					.GetLayout (&_master)
+				.End ()
+				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 			.End ()
-			.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 		.End ();
 
 	BRect saved;
@@ -311,7 +350,7 @@ MixerWindow::Rebuild ()
 	_routes = SortedRoutes (_session, true);
 	int32 index = 0;
 	for (auto const& r : _routes) {
-		MixerStrip* s = new MixerStrip (r, index, this);
+		MixerStrip* s = new MixerStrip (r, index, this, _narrow->IsMarked () && !r->is_master ());
 		if (r->is_master ()) {
 			_master->AddView (s);
 		} else {
@@ -346,6 +385,14 @@ MixerWindow::MessageReceived (BMessage* msg)
 				s->Sync ();
 			}
 			break;
+
+		case kMsgNarrow: {
+			const bool narrow = !_narrow->IsMarked ();
+			_narrow->SetMarked (narrow);
+			RunInApp ([narrow] { App::Get ()->Settings ().SetBool (kNarrowSetting, narrow); });
+			Rebuild ();
+			break;
+		}
 
 		case kMsgMixGain:
 		case kMsgMixPan:

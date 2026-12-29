@@ -9,6 +9,7 @@
 
 #include <Beep.h>
 #include <Button.h>
+#include <ControlLook.h>
 #include <GroupLayout.h>
 #include <MenuBar.h>
 #include <MenuField.h>
@@ -39,9 +40,12 @@ enum {
 	kMsgPunch         = 'Rpun',
 	kMsgPunchStart    = 'Rpst',
 	kMsgPunchEnd      = 'Rpen',
-	kMsgPunchRegion   = 'Rprg',
+	kMsgPunchSelection = 'Rprg',
 	kMsgPunchLoop     = 'Rplp',
-	kMsgCountIn       = 'Rcnt',
+	kMsgLoopStart     = 'Rlst',
+	kMsgLoopEnd       = 'Rlen',
+	kMsgLoopSelection = 'Rlrg',
+	kMsgCountIn       = 'Rcnt', // "bars": 0 for none
 	kMsgMonitorArmed  = 'Rmon',
 	kMsgMonitorChoice = 'Rmch', // "choice": MonitorChoice
 };
@@ -83,26 +87,37 @@ SetPunch (Session* session, bool on)
 	session->config.set_punch_out (on);
 }
 
-void
-SetPunchRange (Session* session, samplepos_t start, samplepos_t end)
+static void
+SetRange (Session* session, Location* range, const char* undo_name, const char* name, Location::Flags kind, samplepos_t start, samplepos_t end)
 {
 	if (start < 0 || end <= start) {
 		beep ();
 		return;
 	}
-	Location* range = PunchRange (session);
-	session->begin_reversible_command ("punch range");
+	session->begin_reversible_command (undo_name);
 	if (range) {
 		XMLNode& before = range->get_state ();
 		range->set (timepos_t (start), timepos_t (end));
 		session->add_command (new MementoCommand<Location> (*range, &before, &range->get_state ()));
 	} else {
 		XMLNode& before = session->locations ()->get_state ();
-		range           = new Location (*session, timepos_t (start), timepos_t (end), "Punch", Location::IsAutoPunch);
+		range           = new Location (*session, timepos_t (start), timepos_t (end), name, kind);
 		session->locations ()->add (range, true); // the session takes it from there
 		session->add_command (new MementoCommand<Locations> (*session->locations (), &before, &session->locations ()->get_state ()));
 	}
 	session->commit_reversible_command ();
+}
+
+void
+SetPunchRange (Session* session, samplepos_t start, samplepos_t end)
+{
+	SetRange (session, PunchRange (session), "punch range", "Punch", Location::IsAutoPunch, start, end);
+}
+
+void
+SetLoopRange (Session* session, samplepos_t start, samplepos_t end)
+{
+	SetRange (session, session->locations ()->auto_loop_location (), "loop range", "Loop", Location::IsAutoLoop, start, end);
 }
 
 /* for whoever turns punch on without a range: the selected region, the loop, or the four
@@ -140,6 +155,29 @@ MovePunchEnd (Session* session, bool to_start)
 		SetPunchRange (session, at, at < end ? end : at + end - start);
 	} else {
 		SetPunchRange (session, at > start ? start : std::max<samplepos_t> (0, at - (end - start)), at);
+	}
+}
+
+/* the same for the loop; without a range yet it gets four bars */
+static void
+MoveLoopEnd (Session* session, bool to_start)
+{
+	const samplepos_t at    = session->audible_sample ();
+	Location*         range = session->locations ()->auto_loop_location ();
+	samplepos_t       start = 0, end = 0;
+	if (range) {
+		start = range->start_sample ();
+		end   = range->end_sample ();
+	} else {
+		TempoMap::SharedPtr map = TempoMap::fetch ();
+		const int           bar = map->bbt_at (timepos_t (at)).bars;
+		start = map->sample_at (BBT_Argument (bar, 1, 0));
+		end   = map->sample_at (BBT_Argument (bar + 4, 1, 0));
+	}
+	if (to_start) {
+		SetLoopRange (session, at, at < end ? end : at + end - start);
+	} else {
+		SetLoopRange (session, at > start ? start : std::max<samplepos_t> (0, at - (end - start)), at);
 	}
 }
 
@@ -186,6 +224,16 @@ SetMonitorArmed (bool on)
 }
 
 void
+AddLoopItems (BMenu* transport)
+{
+	BMenu* range = new BMenu ("Loop range"); // or drag along the time ruler
+	range->AddItem (Item ("Start at playhead", kMsgLoopStart));
+	range->AddItem (Item ("End at playhead", kMsgLoopEnd));
+	range->AddItem (Item ("Selection", kMsgLoopSelection));
+	transport->AddItem (range);
+}
+
+void
 AddRecordingItems (BMenu* transport)
 {
 	SetMonitorArmed (App::Get ()->Settings ().GetBool (kMonitorArmed, false));
@@ -194,11 +242,47 @@ AddRecordingItems (BMenu* transport)
 	BMenu* range = new BMenu ("Punch range");
 	range->AddItem (Item ("Start at playhead", kMsgPunchStart));
 	range->AddItem (Item ("End at playhead", kMsgPunchEnd));
-	range->AddItem (Item ("Selected region", kMsgPunchRegion));
+	range->AddItem (Item ("Selection", kMsgPunchSelection));
 	range->AddItem (Item ("Loop range", kMsgPunchLoop));
 	transport->AddItem (range);
-	transport->AddItem (Item ("Count-in", kMsgCountIn));
+	BMenu* count = new BMenu ("Count-in");
+	for (int32 bars : { 0, 1, 2, 4 }) {
+		BString label ("Off");
+		if (bars > 0) {
+			label.SetToFormat (bars == 1 ? "%d bar" : "%d bars", (int)bars);
+		}
+		BMenuItem* item = Item (label, kMsgCountIn);
+		item->Message ()->AddInt32 ("bars", bars);
+		count->AddItem (item);
+	}
+	transport->AddItem (count);
 	transport->AddItem (Item ("Hear armed tracks", kMsgMonitorArmed));
+}
+
+class RecordButton : public BButton
+{
+public:
+	RecordButton (const char* name, BMessage* msg) : BButton (name, "Record", msg) { SetBehavior (B_TOGGLE_BEHAVIOR); }
+
+	void Draw (BRect update) override
+	{
+		if (Value () != B_CONTROL_ON) {
+			BButton::Draw (update);
+			return;
+		}
+		static const rgb_color red   = { 215, 0, 0, 255 };
+		BRect                  rect  = Bounds ();
+		const uint32           flags = be_control_look->Flags (this);
+		be_control_look->DrawButtonFrame (this, rect, update, LowColor (), ViewColor (), flags);
+		be_control_look->DrawButtonBackground (this, rect, update, LowColor (), flags);
+		be_control_look->DrawLabel (this, Label (), rect, update, LowColor (), flags, BAlignment (B_ALIGN_CENTER, B_ALIGN_MIDDLE), &red);
+	}
+};
+
+BButton*
+NewRecordButton (const char* name, BMessage* msg)
+{
+	return new RecordButton (name, msg);
 }
 
 BButton*
@@ -211,7 +295,7 @@ NewPunchButton ()
 }
 
 void
-SyncRecording (BWindow* window, Session* session, bool region_selected)
+SyncRecording (BWindow* window, Session* session, bool region_selected, bool any_selected)
 {
 	const bool punch = PunchIsOn (session);
 	if ((session->config.get_punch_in () || session->config.get_punch_out ()) && !PunchRange (session)) {
@@ -231,9 +315,18 @@ SyncRecording (BWindow* window, Session* session, bool region_selected)
 		}
 	};
 	mark (kMsgPunch, punch);
-	mark (kMsgCountIn, session->config.get_count_in ());
+	const int32 bars = session->config.get_count_in () ? std::max<int32> (1, session->config.get_count_in_bars ()) : 0;
+	if (BMenuItem* count = bar->FindItem ("Count-in")) {
+		for (int32 i = 0; BMenuItem* item = count->Submenu ()->ItemAt (i); ++i) {
+			const bool on = item->Message ()->GetInt32 ("bars", 0) == bars;
+			if (item->IsMarked () != on) {
+				item->SetMarked (on);
+			}
+		}
+	}
 	mark (kMsgMonitorArmed, Config->get_monitoring_model () == SoftwareMonitoring);
-	enable (kMsgPunchRegion, region_selected);
+	enable (kMsgPunchSelection, any_selected);
+	enable (kMsgLoopSelection, any_selected);
 	enable (kMsgPunchLoop, session->locations ()->auto_loop_location () != NULL);
 	SyncLayerItems (bar, region_selected);
 	BButton* button = dynamic_cast<BButton*> (window->FindView ("punch"));
@@ -243,7 +336,7 @@ SyncRecording (BWindow* window, Session* session, bool region_selected)
 }
 
 bool
-RecordingMessage (Session* session, BMessage* msg, std::shared_ptr<Region> const& selected)
+RecordingMessage (Session* session, BMessage* msg, std::shared_ptr<Region> const& selected, samplepos_t from, samplepos_t to)
 {
 	switch (msg->what) {
 		case kMsgPunch:
@@ -263,9 +356,22 @@ RecordingMessage (Session* session, BMessage* msg, std::shared_ptr<Region> const
 			return true;
 		}
 
-		case kMsgPunchRegion:
-			if (selected) {
-				RunInApp ([session, selected] { MakePunchRange (session, selected); });
+		case kMsgPunchSelection:
+			if (from < to) {
+				RunInApp ([session, from, to] { SetPunchRange (session, from, to); });
+			}
+			return true;
+
+		case kMsgLoopStart:
+		case kMsgLoopEnd: {
+			const bool start = msg->what == kMsgLoopStart;
+			RunInApp ([session, start] { MoveLoopEnd (session, start); });
+			return true;
+		}
+
+		case kMsgLoopSelection:
+			if (from < to) {
+				RunInApp ([session, from, to] { SetLoopRange (session, from, to); });
 			}
 			return true;
 
@@ -278,9 +384,16 @@ RecordingMessage (Session* session, BMessage* msg, std::shared_ptr<Region> const
 			});
 			return true;
 
-		case kMsgCountIn:
-			RunInApp ([session] { session->config.set_count_in (!session->config.get_count_in ()); });
+		case kMsgCountIn: {
+			const int32 bars = msg->GetInt32 ("bars", 0);
+			RunInApp ([session, bars] {
+				if (bars > 0) {
+					session->config.set_count_in_bars (bars);
+				}
+				session->config.set_count_in (bars > 0);
+			});
 			return true;
+		}
 
 		case kMsgMonitorArmed:
 			RunInApp ([] {

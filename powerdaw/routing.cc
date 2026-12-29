@@ -10,6 +10,7 @@
 #include "groups.h"
 #include "plugins.h"
 #include "undo.h"
+#include "clipboard.h"
 #include "vca.h"
 #include "windows.h"
 
@@ -38,7 +39,9 @@
 #include "ardour/bundle.h"
 #include "ardour/internal_send.h"
 #include "ardour/io.h"
+#include "ardour/playlist.h"
 #include "ardour/port.h"
+#include "ardour/region.h"
 #include "ardour/route.h"
 #include "ardour/route_group.h"
 #include "ardour/session.h"
@@ -864,6 +867,99 @@ AddRouteItem (BMenu* menu, const char* label, RoutePtr r, bool rename)
 	menu->AddItem (item);
 }
 
+typedef std::vector<std::weak_ptr<Route> > RouteOrder;
+
+/* gives the routes the places that they have now, in this order */
+static void
+SetOrder (RouteOrder const& order)
+{
+	std::vector<RoutePtr>                  routes;
+	std::vector<PresentationInfo::order_t> places;
+	for (auto const& weak : order) {
+		if (RoutePtr r = weak.lock ()) {
+			routes.push_back (r);
+			places.push_back (r->presentation_info ().order ());
+		}
+	}
+	std::sort (places.begin (), places.end ());
+	PresentationInfo::ChangeSuspender one_signal;
+	for (size_t i = 0; i < routes.size (); ++i) {
+		if (i > 0 && places[i] <= places[i - 1]) {
+			places[i] = places[i - 1] + 1;
+		}
+		routes[i]->set_presentation_order (places[i]);
+	}
+	if (!routes.empty ()) {
+		routes[0]->session ().set_dirty ();
+	}
+}
+
+void
+MoveRoute (ARDOUR::Session* session, RoutePtr r, RoutePtr before)
+{
+	RouteVector was = SortedRoutes (session, false);
+	RouteVector now = was;
+	auto        it  = std::find (now.begin (), now.end (), r);
+	if (r == before || it == now.end ()) {
+		return;
+	}
+	now.erase (it);
+	now.insert (std::find (now.begin (), now.end (), before), r);
+	if (now == was) {
+		return;
+	}
+	const RouteOrder old_order (was.begin (), was.end ()), new_order (now.begin (), now.end ());
+	SetOrder (new_order);
+	AddStep ({ r }, "move track", [old_order] { SetOrder (old_order); }, [new_order] { SetOrder (new_order); });
+}
+
+void
+DuplicateRoute (RoutePtr r)
+{
+	ARDOUR::Session&         session = r->session ();
+	std::unique_ptr<XMLNode> state (&r->get_state ());
+	RouteList                made = session.new_route_from_template (1, r->presentation_info ().order () + 1, *state, std::string (), CopyPlaylist);
+	if (made.empty ()) {
+		(new BAlert ("Duplicate", "The track could not be duplicated.", "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT))->Go (NULL);
+		return;
+	}
+	for (auto const& route : made) {
+		std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (route);
+		if (!t) {
+			continue;
+		}
+		t->rec_enable_control ()->set_value (0, PBD::Controllable::NoGroup); // not two recordings of one input
+		if (t->data_type () != DataType::MIDI || !t->playlist ()) {
+			continue;
+		}
+		/* notes of their own, or an edit in one track would change the other */
+		RegionList regions (*t->playlist ()->region_list ());
+		regions.sort ([] (std::shared_ptr<Region> const& a, std::shared_ptr<Region> const& b) { return a->layer () < b->layer (); });
+		for (auto const& reg : regions) {
+			if (std::shared_ptr<Region> copy = CopyOf (reg)) {
+				t->playlist ()->add_region (copy, reg->position ());
+				t->playlist ()->remove_region (reg);
+			}
+		}
+	}
+	session.set_dirty ();
+}
+
+static void
+AddDuplicateItem (BMenu* menu, const char* label, RoutePtr r)
+{
+	std::weak_ptr<Route> weak = r;
+	CallItem*            item = new CallItem (label, [weak] {
+		RunInApp ([weak] {
+			if (RoutePtr r = weak.lock ()) {
+				DuplicateRoute (r);
+			}
+		});
+	});
+	item->SetEnabled (!r->session ().actively_recording ());
+	menu->AddItem (item);
+}
+
 void
 RouteMenu (BView* view, BPoint where, std::shared_ptr<Route> r)
 {
@@ -876,6 +972,7 @@ RouteMenu (BView* view, BPoint where, std::shared_ptr<Route> r)
 	}
 	BPopUpMenu* menu = new BPopUpMenu ("route", false, false);
 	AddRouteItem (menu, "Rename…", r, true);
+	AddDuplicateItem (menu, "Duplicate", r);
 	AddRouteItem (menu, "Remove", r, false);
 	if (std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r)) {
 		menu->AddSeparatorItem ();
@@ -899,6 +996,11 @@ AddRoutingItems (BMenu* track, ARDOUR::Session* session)
 			}
 		}));
 	}
+	track->AddItem (new FilledMenu<BMenu> ("Duplicate", [session] (BMenu* menu) {
+		for (auto const& r : SortedRoutes (session, false)) {
+			AddDuplicateItem (menu, r->name ().c_str (), r);
+		}
+	}));
 	AddTakesItem (track, session);
 }
 
@@ -914,7 +1016,14 @@ public:
 		}
 	}
 
-	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
+	void MouseDown (BPoint where) override
+	{
+		if (Window ()->CurrentMessage ()->GetInt32 ("buttons", 0) & B_SECONDARY_MOUSE_BUTTON) {
+			RouteMenu (this, where, _route);
+		} else if (Parent ()) {
+			Parent ()->MouseDown (ConvertToParent (where)); // which can be dragged by its name
+		}
+	}
 
 private:
 	RoutePtr _route;

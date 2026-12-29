@@ -21,6 +21,21 @@ void PasteRegions (ARDOUR::Session*, std::shared_ptr<ARDOUR::Track> to, ARDOUR::
 /* right after the end of the last one */
 void DuplicateRegions (ARDOUR::Session*, RegionSelection const&, BMessenger done, uint32 what);
 
+/* A stretch of time on some tracks, which can begin and end inside regions. */
+struct Area {
+	ARDOUR::samplepos_t                            start = 0;
+	ARDOUR::samplepos_t                            end   = 0; // not after start: no area
+	std::vector<std::shared_ptr<ARDOUR::Track> > tracks;
+
+	bool IsEmpty () const { return end <= start || tracks.empty (); }
+};
+
+/* The same for an area; pasting puts its start, not its first region, at the position. */
+void CopyArea (Area const&);
+void DeleteArea (ARDOUR::Session*, Area const&, const char* name);
+void CutArea (ARDOUR::Session*, Area const&);
+void DuplicateArea (ARDOUR::Session*, Area const&, BMessenger done, uint32 what);
+
 /* a copy that can go onto a playlist; one of a MIDI region gets notes of its own if own_notes */
 std::shared_ptr<ARDOUR::Region> CopyOf (std::shared_ptr<ARDOUR::Region> const&, bool own_notes = true);
 

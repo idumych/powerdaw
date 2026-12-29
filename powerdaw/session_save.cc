@@ -4,6 +4,8 @@
  */
 #include "session_save.h"
 #include "app.h"
+#include "clipboard.h"
+#include "midi.h"
 
 #include <Alert.h>
 #include <Button.h>
@@ -14,6 +16,7 @@
 #include <MenuItem.h>
 #include <MessageRunner.h>
 #include <Path.h>
+#include <Roster.h>
 #include <StatusBar.h>
 #include <TextControl.h>
 #include <Window.h>
@@ -26,7 +29,9 @@
 
 #include <glibmm.h>
 
+#include "ardour/directory_names.h"
 #include "ardour/filename_extensions.h"
+#include "ardour/playlist.h"
 #include "ardour/session.h"
 #include "ardour/utils.h"
 #include "pbd/file_utils.h"
@@ -177,6 +182,81 @@ AddSaveItems (BMenu* file, Session* session)
 	file->AddItem (save_as);
 	file->AddItem (new SnapshotItem (session));
 	file->AddItem (new SnapshotMenu (session));
+	BMenuItem* clean_up = new BMenuItem ("Clean up unused files…", new BMessage (kMsgCleanUp));
+	clean_up->SetTarget (be_app);
+	file->AddItem (clean_up);
+}
+
+/* ---- Clean up ------------------------------------------------------------------- */
+
+bool
+MoveUnusedFiles (Session* session, CleanupReport& report)
+{
+	StopTransport (session);
+	ClosePianoRolls ();
+	ClearClipboard ();
+
+	/* the other windows read the files that the engine closes */
+	std::vector<BWindow*> waiting;
+	for (int32 i = 0; BWindow* w = be_app->WindowAt (i); ++i) {
+		if (w->LockWithTimeout (2000000) == B_OK) {
+			waiting.push_back (w);
+		}
+	}
+	PBD::ScopedConnection connection;
+	/* without an answer the engine deletes the unused playlists: the other takes */
+	Session::AskAboutPlaylistDeletion.connect_same_thread (connection, [] (std::shared_ptr<Playlist>) { return -2; });
+	const bool done = session->cleanup_sources (report) == 0;
+	session->history ().clear (); // the engine only does when it has moved something
+	for (BWindow* w : waiting) {
+		w->Unlock ();
+	}
+	return done;
+}
+
+void
+CleanUpFiles (Session* session)
+{
+	if (session->actively_recording ()) {
+		ShowAlert ("Stop recording before you clean up.");
+		return;
+	}
+	BAlert* ask = new BAlert ("Clean up", "Move the recordings that this session doesn't use any more to the folder \"dead\" in its folder?\n\n"
+	                          "What its tracks, their other takes and its snapshots use stays. "
+	                          "The session is saved, and nothing done before can be undone.",
+	                          "Cancel", "Clean up", NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	ask->SetShortcut (0, B_ESCAPE);
+	if (ask->Go () != 1) {
+		return;
+	}
+	CleanupReport report;
+	const bool    done  = MoveUnusedFiles (session, report);
+	const bool    saved = SaveSession (session);
+
+	if (!done) {
+		ShowAlert ("Not everything could be cleaned up. A snapshot may be damaged, or the disk full or read-only.");
+		return;
+	}
+	if (!saved) {
+		return; // and said so
+	}
+	if (report.paths.empty ()) {
+		BAlert* none = new BAlert ("Clean up", "There are no unused files.", "OK");
+		none->SetFlags (none->Flags () | B_CLOSE_ON_ESCAPE);
+		none->Go (NULL);
+		return;
+	}
+	char*   size = g_format_size_full (report.space, G_FORMAT_SIZE_IEC_UNITS);
+	BString text;
+	text << (int32)report.paths.size () << (report.paths.size () == 1 ? " file (" : " files (")
+	     << size << ") moved to the folder \"dead\". Move it to the Trash when you are sure you don't need them.";
+	g_free (size);
+	BAlert* result = new BAlert ("Clean up", text, "Open folder", "OK");
+	result->SetShortcut (1, B_ESCAPE);
+	entry_ref ref;
+	if (result->Go () == 0 && get_ref_for_path (Glib::build_filename (session->path (), dead_dir_name).c_str (), &ref) == B_OK) {
+		be_roster->Launch (&ref);
+	}
 }
 
 /* ---- Save as -------------------------------------------------------------------- */

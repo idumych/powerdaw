@@ -143,6 +143,109 @@ DuplicateRegions (Session* session, RegionSelection const& selection, BMessenger
 	Add (session, there.size () > 1 ? "duplicate regions" : "duplicate region", PiecesOf (there), NULL, end, done, what);
 }
 
+/* ---- areas ---------------------------------------------------------------------- */
+
+static std::vector<Piece>
+PiecesOf (Area const& area)
+{
+	std::vector<Piece>    out;
+	const Temporal::Beats first = timepos_t (area.start).beats ();
+	for (auto const& track : area.tracks) {
+		if (!track->playlist ()) {
+			continue;
+		}
+		RegionList regions (*track->playlist ()->region_list ());
+		regions.sort ([] (RegionPtr const& a, RegionPtr const& b) { return a->layer () < b->layer (); });
+		for (auto const& r : regions) {
+			const samplepos_t from = r->position_sample (), to = from + r->length_samples ();
+			if (to <= area.start || from >= area.end) {
+				continue;
+			}
+			RegionPtr copy = CopyOf (r);
+			if (!copy) {
+				continue;
+			}
+			copy->set_position (r->position ());
+			if (from < area.start) {
+				copy->trim_front (timepos_t (area.start));
+			}
+			if (to > area.end) {
+				copy->trim_end (timepos_t (area.end));
+			}
+			const samplepos_t at = std::max (from, area.start);
+			out.push_back ({ copy, track, at - area.start, std::max (Temporal::Beats (), timepos_t (at).beats () - first) });
+		}
+	}
+	return out;
+}
+
+void
+CopyArea (Area const& area)
+{
+	std::vector<Piece> pieces = PiecesOf (area);
+	if (pieces.empty ()) {
+		beep ();
+		return;
+	}
+	sPieces = pieces;
+}
+
+void
+DeleteArea (Session* session, Area const& area, const char* name)
+{
+	std::vector<std::shared_ptr<Playlist> > playlists;
+	for (auto const& track : area.tracks) {
+		std::shared_ptr<Playlist> pl = track->playlist ();
+		if (!pl || std::find (playlists.begin (), playlists.end (), pl) != playlists.end ()) {
+			continue;
+		}
+		RegionList regions (*pl->region_list ());
+		if (std::any_of (regions.begin (), regions.end (), [&area] (RegionPtr const& r) {
+			    return r->position_sample () < area.end && r->position_sample () + r->length_samples () > area.start;
+		    })) {
+			playlists.push_back (pl);
+		}
+	}
+	if (playlists.empty ()) {
+		return;
+	}
+	EditPlaylists (session, name, playlists, [&] {
+		for (auto const& pl : playlists) {
+			for (samplepos_t edge : { area.start, area.end }) {
+				const RegionList regions (*pl->region_list ()); // splitting changes it
+				for (auto const& r : regions) {
+					if (r->position_sample () < edge && r->position_sample () + r->length_samples () > edge) {
+						pl->split_region (r, timepos_t (edge));
+					}
+				}
+			}
+			const RegionList regions (*pl->region_list ());
+			for (auto const& r : regions) {
+				/* by its middle: a MIDI region's ends are on ticks, not on the area's samples */
+				const samplepos_t middle = r->position_sample () + r->length_samples () / 2;
+				if (middle >= area.start && middle < area.end) {
+					pl->remove_region (r);
+				}
+			}
+		}
+	});
+}
+
+void
+CutArea (Session* session, Area const& area)
+{
+	CopyArea (area);
+	DeleteArea (session, area, "cut area");
+}
+
+void
+DuplicateArea (Session* session, Area const& area, BMessenger done, uint32 what)
+{
+	if (!Add (session, "duplicate area", PiecesOf (area), NULL, timepos_t (area.end), done, what)) {
+		beep ();
+	}
+}
+
 void
 ClearClipboard ()
 {

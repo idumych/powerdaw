@@ -71,6 +71,7 @@ using namespace ARDOUR;
 static const float kRowHeight    = 56;
 static const float kHeaderWidth  = 250;
 static const float kDefaultPixelsPerSec = 40;
+static const float kLeastPixelsPerSec   = 0.1; // three hours in a small window
 
 enum {
 	kMsgPulse      = 'puls',
@@ -109,6 +110,7 @@ enum {
 	kMsgNextMarker = 'Tmkn',
 	kMsgZoomIn     = 'Vzin',
 	kMsgZoomOut    = 'Vzou',
+	kMsgFit        = 'Vfit',
 	kMsgVWheel     = 'Vwhl',
 	kMsgSelect     = 'Esel', // "id": region that replaced the selected one; one for each of several
 	kMsgSelectAll  = 'Esal',
@@ -167,10 +169,12 @@ SetControl (std::shared_ptr<PBD::Controllable> c, double value)
 class TrackHeader : public BView
 {
 public:
-	TrackHeader (std::shared_ptr<Route> route, int32 index, bool lane, BHandler* target)
+	/* drag: called with the pointer's height on the screen while the header is dragged, and when it's dropped */
+	TrackHeader (std::shared_ptr<Route> route, int32 index, bool lane, BHandler* target, std::function<void (float, bool)> drag)
 		: BView ("track_header", B_WILL_DRAW)
 		, _route (route)
 		, _track (std::dynamic_pointer_cast<Track> (route))
+		, _drag (drag)
 		, _last_user (0)
 	{
 		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
@@ -180,10 +184,10 @@ public:
 		_name->SetFont (be_bold_font);
 		_name->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 
-		_rec  = Toggle ("rec", "Record", kMsgTrackRec, index);
-		_mute = Toggle ("mute", "Mute", kMsgTrackMute, index);
-		_solo = Toggle ("solo", "Solo", kMsgTrackSolo, index);
-		_lane = Toggle ("lane", "Automation", kMsgTrackLane, index);
+		_rec  = Toggle (NewRecordButton ("rec", NULL), kMsgTrackRec, index);
+		_mute = Toggle (new BButton ("mute", "Mute", NULL), kMsgTrackMute, index);
+		_solo = Toggle (new BButton ("solo", "Solo", NULL), kMsgTrackSolo, index);
+		_lane = Toggle (new BButton ("lane", "Automation", NULL), kMsgTrackLane, index);
 		_rec->SetEnabled (_track != NULL);
 		_solo->SetEnabled (!route->is_master ());
 		Set (_lane, lane);
@@ -237,9 +241,49 @@ public:
 		SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
 		StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
+		if (_mark != MarkNone) {
+			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			float y = _mark == MarkTop ? 0 : Bounds ().bottom - 2;
+			FillRect (BRect (0, y, Bounds ().right, y + 2));
+		}
 	}
 
-	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
+	/* the secondary button has the menu; dragging with the primary one moves the track */
+	void MouseDown (BPoint where) override
+	{
+		if (Window ()->CurrentMessage ()->GetInt32 ("buttons", 0) & B_SECONDARY_MOUSE_BUTTON) {
+			RouteMenu (this, where, _route);
+		} else if (!_route->is_singleton ()) {
+			_pressed = true;
+			_from    = where.y;
+			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+		}
+	}
+	void MouseMoved (BPoint where, uint32, const BMessage*) override
+	{
+		if (_pressed && (_dragged || fabsf (where.y - _from) >= 4)) {
+			_dragged = true;
+			_drag (ConvertToScreen (where).y, false);
+		}
+	}
+	void MouseUp (BPoint where) override
+	{
+		const bool dragged = _dragged;
+		_pressed = _dragged = false;
+		if (dragged) {
+			_drag (ConvertToScreen (where).y, true);
+		}
+	}
+
+	/* where a dragged track would go */
+	enum Mark { MarkNone, MarkTop, MarkBottom };
+	void SetMark (Mark mark)
+	{
+		if (mark != _mark) {
+			_mark = mark;
+			Invalidate ();
+		}
+	}
 
 	void UserChanged () { _last_user = system_time (); }
 
@@ -270,15 +314,15 @@ public:
 	BSlider*               gain () const { return _gain; }
 
 private:
-	BButton* Toggle (const char* name, const char* label, uint32 what, int32 index)
+	BButton* Toggle (BButton* b, uint32 what, int32 index)
 	{
 		BMessage* m = new BMessage (what);
 		m->AddInt32 ("index", index);
-		BButton* b = new BButton (name, label, m);
+		b->SetMessage (m);
 		b->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 		b->SetFont (be_plain_font);
 		/* four in a row: narrower than a button wants to be */
-		b->SetExplicitSize (BSize (ceilf (be_plain_font->StringWidth (label)) + 12, B_SIZE_UNSET));
+		b->SetExplicitSize (BSize (ceilf (be_plain_font->StringWidth (b->Label ())) + 12, B_SIZE_UNSET));
 		return b;
 	}
 
@@ -300,6 +344,11 @@ private:
 	TrackMeter*            _level;
 	std::vector<BControl*> _targets;
 	BHandler*              _target;
+	std::function<void (float, bool)> _drag;
+	bool                   _pressed = false;
+	bool                   _dragged = false;
+	float                  _from    = 0;
+	Mark                   _mark    = MarkNone;
 	bigtime_t              _last_user;
 };
 
@@ -334,8 +383,41 @@ public:
 		}
 		_selection.erase (std::remove_if (_selection.begin (), _selection.end (), [this] (RegionOnTrack const& r) { return RowOf (r.track) < 0; }),
 		                  _selection.end ());
-		_band = false;
+		_band = _area_drag = false;
+		_area.tracks.erase (std::remove_if (_area.tracks.begin (), _area.tracks.end (), [this] (std::shared_ptr<Track> const& t) { return RowOf (t) < 0; }),
+		                    _area.tracks.end ());
+		_drop_line = -1;
 		Invalidate ();
+	}
+
+	/* the area selected with Command and a drag; empty without one */
+	Area const& SelectedArea () const { return _area; }
+
+	/* from the start to the end of the selected area or regions; empty without any */
+	void SelectedRange (samplepos_t& from, samplepos_t& to) const
+	{
+		from = to = 0;
+		if (!_area.IsEmpty ()) {
+			from = _area.start;
+			to   = _area.end;
+			return;
+		}
+		RegionSelection regions = Selection ();
+		if (!regions.empty ()) {
+			from = FirstPosition (regions);
+			for (auto const& r : regions) {
+				to = std::max (to, r.region->position_sample () + r.region->length_samples ());
+			}
+		}
+	}
+
+	/* a line above row i, where a dragged track would go; -1: none */
+	void SetDropLine (int i)
+	{
+		if (i != _drop_line) {
+			_drop_line = i;
+			Invalidate ();
+		}
 	}
 
 	/* the region last clicked, one of Selection () */
@@ -404,6 +486,7 @@ public:
 	void ClearSelection ()
 	{
 		SetSelection (RegionSelection ()); // and stops a drag
+		_area = Area ();
 		_ruler.ClearSelection ();
 		for (LaneVector const& lanes : _lanes) {
 			for (auto const& l : lanes) {
@@ -529,10 +612,20 @@ public:
 	float Zoom (float factor, float anchor_x)
 	{
 		double t = (anchor_x + _scroll) / _pps;
-		_pps     = std::min (4000.f, std::max (2.f, _pps * factor));
+		_pps     = std::min (4000.f, std::max (kLeastPixelsPerSec, _pps * factor));
 		_scroll  = std::max (0., t * _pps - anchor_x);
 		Invalidate ();
 		return _scroll;
+	}
+
+	/* the whole session in the view */
+	void Fit ()
+	{
+		const double seconds = End () / (double)_session->nominal_sample_rate ();
+		if (seconds > 0) {
+			_pps = std::min (4000., std::max<double> (kLeastPixelsPerSec, (Bounds ().Width () - 8) / seconds));
+		}
+		SetScroll (0);
 	}
 
 	float X (samplepos_t s) const { return s * _pps / _session->nominal_sample_rate () - _scroll; }
@@ -542,8 +635,8 @@ public:
 		return s < 0 ? 0 : (samplepos_t)s;
 	}
 
-	/* the session's length in pixels, with room after the last region */
-	float ContentWidth () const
+	/* of the last region */
+	samplepos_t End () const
 	{
 		samplepos_t end = 0;
 		for (auto const& r : _routes) {
@@ -555,7 +648,13 @@ public:
 				}
 			}
 		}
-		end = std::max (end, _session->audible_sample ());
+		return end;
+	}
+
+	/* the session's length in pixels, with room after the last region */
+	float ContentWidth () const
+	{
+		samplepos_t end = std::max (End (), _session->audible_sample ());
 		return std::max (60.f * _pps, (end / (float)_session->nominal_sample_rate () + 10.f) * _pps);
 	}
 
@@ -577,6 +676,9 @@ public:
 					sig = sig * 31 + reg->position_sample () * 7 + reg->length_samples () + reg->muted () + reg->layer () * 13 + NotesSignature (reg) + FadeSignature (reg) + GainSignature (reg);
 				}
 			}
+		}
+		if (Location* loop = _session->locations ()->auto_loop_location ()) {
+			sig = (sig * 31 + loop->start_sample ()) * 31 + loop->end_sample ();
 		}
 		return sig * 31 + PunchSignature (_session);
 	}
@@ -650,8 +752,28 @@ public:
 			StrokeRect (BandFrame ());
 			SetDrawingMode (B_OP_COPY);
 		}
+		if (!_area.IsEmpty ()) {
+			SetDrawingMode (B_OP_ALPHA);
+			SetBlendingMode (B_CONSTANT_ALPHA, B_ALPHA_OVERLAY);
+			rgb_color color = ui_color (B_KEYBOARD_NAVIGATION_COLOR);
+			for (auto const& t : _area.tracks) {
+				float top = RowTop (RowOf (t));
+				BRect frame (X (_area.start), top, X (_area.end), top + kRowHeight - 2);
+				color.alpha = 70;
+				SetHighColor (color);
+				FillRect (frame & update);
+				color.alpha = 220;
+				SetHighColor (color);
+				StrokeRect (frame);
+			}
+			SetDrawingMode (B_OP_COPY);
+		}
+		if (_drop_line >= 0) {
+			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			float top = RowTop (_drop_line);
+			FillRect (BRect (b.left, top - 1, b.right, top + 1));
+		}
 		PopState ();
-
 
 		/* ruler */
 		BRect ruler (b.left, 0, b.right, kTimeRulerHeight - 1);
@@ -694,9 +816,9 @@ public:
 		_ruler.Draw (this, update, Scale ());
 
 		/* loop range on the ruler */
-		Location* loop = _session->locations ()->auto_loop_location ();
-		if (loop) {
-			float l = X (loop->start_sample ()), r = X (loop->end_sample ());
+		samplepos_t loop_start, loop_end;
+		if (LoopRange (loop_start, loop_end)) {
+			float l = X (loop_start), r = X (loop_end);
 			SetHighColor (90, 170, 90);
 			FillRect (BRect (l, 1, r, 4) & update);
 		}
@@ -812,6 +934,15 @@ public:
 		if (RowAt (where.y) >= 0 && where.y >= kRulerHeight) {
 			_row = RowAt (where.y);
 		}
+		if (where.y >= kRulerHeight && RowAt (where.y) >= 0 && (modifiers () & B_COMMAND_KEY)) {
+			ClearSelection ();
+			_area_drag = true;
+			_area_row  = _row;
+			_area_from = Snapped (Sample (where.x));
+			_drag_from = where.x;
+			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+			return;
+		}
 		BRect                           frame;
 		std::shared_ptr<AutomationLane> lane = LaneAt (where.y, frame);
 		if (lane) {
@@ -888,6 +1019,18 @@ public:
 			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 			return;
 		}
+		if (where.y < kTimeRulerHeight) {
+			/* a click moves the playhead, in MouseUp (); a drag makes the loop range, or
+			 * from one of its ends moves that */
+			samplepos_t start = 0, end = 0;
+			int         on    = LoopEndAt (where);
+			LoopRange (start, end);
+			_loop_drag = LoopPressed;
+			_loop_from = on < 0 ? end : on > 0 ? start : Snapped (Sample (where.x));
+			_drag_from = where.x;
+			SetMouseEventMask (B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+			return;
+		}
 		Locate (where);
 	}
 
@@ -939,6 +1082,18 @@ public:
 			Invalidate ();
 			return;
 		}
+		if (_loop_drag != LoopNone) {
+			if (_loop_drag == LoopDragged || fabsf (where.x - _drag_from) >= 3) {
+				_loop_drag = LoopDragged;
+				_loop_to   = Snapped (Sample (where.x));
+				Invalidate (BRect (Bounds ().left, 0, Bounds ().right, kTimeRulerHeight));
+			}
+			return;
+		}
+		if (_area_drag) {
+			DragArea (where);
+			return;
+		}
 		if (_drag == DragNone) {
 			if (_banding) {
 				DragBand (where);
@@ -946,7 +1101,8 @@ public:
 			}
 			std::shared_ptr<Region> reg;
 			std::shared_ptr<Track>  track;
-			bool edge = RegionAt (where, reg, track) && (DragAt (where, reg) != DragMove || FadeHandle (where, reg) != FadeNone);
+			bool edge = LoopEndAt (where) != 0
+			            || (RegionAt (where, reg, track) && (DragAt (where, reg) != DragMove || FadeHandle (where, reg) != FadeNone));
 			if (edge != _edge_cursor) {
 				_edge_cursor = edge;
 				BCursor cursor (edge ? B_CURSOR_ID_RESIZE_EAST_WEST : B_CURSOR_ID_SYSTEM_DEFAULT);
@@ -987,6 +1143,24 @@ public:
 			MouseMoved (where, B_INSIDE_VIEW, NULL);
 			_lane->MouseUp ();
 			_lane = NULL;
+			return;
+		}
+		if (_loop_drag != LoopNone) {
+			MouseMoved (where, B_INSIDE_VIEW, NULL);
+			const bool dragged = _loop_drag == LoopDragged;
+			_loop_drag = LoopNone;
+			Invalidate ();
+			if (!dragged) {
+				Locate (where);
+			} else if (_loop_from != _loop_to) {
+				samplepos_t      start = std::min (_loop_from, _loop_to), end = std::max (_loop_from, _loop_to);
+				ARDOUR::Session* session = _session;
+				RunInApp ([session, start, end] { SetLoopRange (session, start, end); });
+			}
+			return;
+		}
+		if (_area_drag) {
+			_area_drag = false;
 			return;
 		}
 		if (_banding) {
@@ -1069,6 +1243,50 @@ private:
 		return true;
 	}
 
+	/* the loop range, as a drag would leave it; false without one */
+	bool LoopRange (samplepos_t& start, samplepos_t& end) const
+	{
+		if (_loop_drag == LoopDragged) {
+			start = std::min (_loop_from, _loop_to);
+			end   = std::max (_loop_from, _loop_to);
+			return true;
+		}
+		Location* loop = _session->locations ()->auto_loop_location ();
+		if (loop) {
+			start = loop->start_sample ();
+			end   = loop->end_sample ();
+		}
+		return loop != NULL;
+	}
+	/* on the start (-1) or the end (1) of the loop's bar in the ruler, or not (0) */
+	int LoopEndAt (BPoint where) const
+	{
+		samplepos_t start, end;
+		if (where.y < 0 || where.y > 9 || !LoopRange (start, end)) {
+			return 0;
+		}
+		return fabsf (where.x - X (end)) <= 5 ? 1 : fabsf (where.x - X (start)) <= 5 ? -1 : 0;
+	}
+
+	void DragArea (BPoint to)
+	{
+		if (_area.IsEmpty () && fabsf (to.x - _drag_from) < 3) {
+			return;
+		}
+		samplepos_t at  = Snapped (Sample (to.x));
+		int         row = to.y < RowTop (0) ? 0 : RowAt (to.y) < 0 ? (int)_routes.size () - 1 : RowAt (to.y);
+		_area.start = std::min (at, _area_from);
+		_area.end   = std::max (at, _area_from);
+		_area.tracks.clear ();
+		for (int i = std::min (row, _area_row); i <= std::max (row, _area_row); ++i) {
+			std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (_routes[i]);
+			if (t && t->playlist ()) {
+				_area.tracks.push_back (t);
+			}
+		}
+		Invalidate ();
+	}
+
 	/* shortcut: the view doesn't scroll when the pointer leaves it; add that when long
 	 * selections turn out to be common (zooming out does it now) */
 	void DragBand (BPoint to)
@@ -1145,6 +1363,14 @@ private:
 	float                   _band_y    = 0; // with _vscroll
 	BPoint                  _band_from, _band_to;
 	RegionSelection         _band_others; // selected before, with Shift
+	Area                    _area;
+	bool                    _area_drag = false;
+	samplepos_t             _area_from = 0;
+	int                     _area_row  = 0;
+	enum { LoopNone, LoopPressed, LoopDragged } _loop_drag = LoopNone;
+	samplepos_t             _loop_from = 0; // the end that stays
+	samplepos_t             _loop_to   = 0;
+	int                     _drop_line = -1;
 	DragKind                _drag      = DragNone;
 	int                     _drag_row  = 0;
 	FadeEnd                 _fade      = FadeNone; // the one being dragged
@@ -1223,6 +1449,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BMenu* view = new BMenu ("View");
 	view->AddItem (Item ("Zoom in", kMsgZoomIn, '+'));
 	view->AddItem (Item ("Zoom out", kMsgZoomOut, '-'));
+	view->AddItem (Item ("Fit session", kMsgFit, '0'));
 	bar->AddItem (view);
 	/* Alt++ arrives as Alt+= (or Alt+Shift+=) on most keymaps */
 	AddShortcut ('=', B_COMMAND_KEY, new BMessage (kMsgZoomIn));
@@ -1243,6 +1470,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	transport->AddItem (Item ("Go to start", kMsgStart));
 	transport->AddItem (Item ("Record", kMsgRecord, 'R', B_SHIFT_KEY));
 	transport->AddItem (Item ("Loop", kMsgLoop, 'L', B_SHIFT_KEY));
+	AddLoopItems (transport);
 	transport->AddSeparatorItem ();
 	transport->AddItem (Item ("Add marker", kMsgAddMarker, 'M')); // at the playhead
 	transport->AddItem (Item ("Previous marker", kMsgLastMarker, B_LEFT_ARROW));
@@ -1267,13 +1495,12 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BButton* start = new BButton ("start", "Go to start", new BMessage (kMsgStart));
 	_play          = new BButton ("play", "Play", new BMessage (kMsgPlay));
 	BButton* stop  = new BButton ("stop", "Stop", new BMessage (kMsgStop));
-	_record        = new BButton ("record", "Record", new BMessage (kMsgRecord));
+	_record        = NewRecordButton ("record", new BMessage (kMsgRecord));
 	_loop          = new BButton ("loop", "Loop", new BMessage (kMsgLoop));
 	_metronome     = new BButton ("metronome", "Metronome", new BMessage (kMsgMetronome));
 	_tempo         = new BButton ("tempo", "", new BMessage (kMsgTempo));
 	_metronome->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_play->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
-	_record->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_loop->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 
 	_clock = new BStringView ("clock", "");
@@ -1384,7 +1611,7 @@ EditorWindow::RebuildTracks ()
 	int32 place = 0;
 	for (auto const& r : _routes) {
 		LaneVector const& mine = shown[r] = _lanes[r];
-		TrackHeader* h = new TrackHeader (r, index, !mine.empty (), this);
+		TrackHeader* h = new TrackHeader (r, index, !mine.empty (), this, [this, index] (float y, bool drop) { DragTrack (index, y, drop); });
 		/* after the ruler strut, before the glue */
 		_headers->AddView (place++, h);
 		_header_views.push_back (h);
@@ -1402,6 +1629,40 @@ EditorWindow::RebuildTracks ()
 	}
 	_lanes.swap (shown); // without those of removed tracks
 	_timeline->SetRoutes (_routes, lanes);
+}
+
+void
+EditorWindow::DragTrack (int32 index, float screen_y, bool drop)
+{
+	const float y     = _timeline->ConvertFromScreen (BPoint (0, screen_y)).y;
+	int32       count = 0; // the master stays last
+	while (count < (int32)_routes.size () && !_routes[count]->is_master ()) {
+		++count;
+	}
+	int32 to = 0;
+	while (to < count && y > _timeline->RowTop (to) + _timeline->RowHeight (to) / 2) {
+		++to;
+	}
+	const bool moves = to != index && to != index + 1;
+	const int  line  = moves && !drop ? to : -1;
+	_timeline->SetDropLine (line);
+	for (int32 i = 0; i < (int32)_header_views.size (); ++i) {
+		_header_views[i]->SetMark (line < 0 ? TrackHeader::MarkNone : i == line ? TrackHeader::MarkTop
+		                           : i == line - 1 && line == (int)_header_views.size () ? TrackHeader::MarkBottom : TrackHeader::MarkNone);
+	}
+	if (moves && drop) {
+		ARDOUR::Session*       session = _session;
+		std::shared_ptr<Route> r = _routes[index], before = to < count ? _routes[to] : NULL;
+		RunInApp ([session, r, before] { MoveRoute (session, r, before); });
+	}
+}
+
+/* the start of the session, wherever the playhead was */
+void
+EditorWindow::ShowStart ()
+{
+	_hscroll->SetValue (0);
+	_timeline->SetScroll (0);
 }
 
 void
@@ -1434,7 +1695,9 @@ EditorWindow::Pulse ()
 	if ((_play->Value () == B_CONTROL_ON) != rolling) {
 		_play->SetValue (rolling);
 	}
-	SyncRecording (this, _session, _timeline->Selected () != NULL);
+	samplepos_t from, to;
+	_timeline->SelectedRange (from, to);
+	SyncRecording (this, _session, _timeline->Selected () != NULL, from < to);
 	bool rec = _session->record_status () != Disabled;
 	if ((_record->Value () == B_CONTROL_ON) != rec) {
 		_record->SetValue (rec);
@@ -1463,9 +1726,12 @@ EditorWindow::Pulse ()
 	_hscroll->SetProportion (std::min (1.f, visible / width));
 	_hscroll->SetSteps (_timeline->PixelsPerSec (), visible * 0.9);
 	float x = _timeline->X (pos) + _hscroll->Value ();
-	if (rolling && (x > _hscroll->Value () + visible * 0.9 || x < _hscroll->Value ())) {
+	/* and when it jumps out of view: to a marker, or back to the start */
+	if ((rolling && x > _hscroll->Value () + visible * 0.9)
+	    || ((rolling || pos != _last_pos) && (x > _hscroll->Value () + visible || x < _hscroll->Value ()))) {
 		_hscroll->SetValue (x - visible * 0.1);
 	}
+	_last_pos = pos;
 	float vvisible = _timeline->Bounds ().Height () - kRulerHeight;
 	float vrange   = std::max (0.f, _timeline->ContentHeight () - vvisible);
 	_vscroll->SetRange (0, vrange);
@@ -1545,11 +1811,14 @@ EditorWindow::DispatchMessage (BMessage* msg, BHandler* handler)
 
 	/* keys typed into a text field stay there */
 	if (dynamic_cast<BTextView*> (CurrentFocus ()) == NULL) {
-		if (TransportKey (_session, msg)) {
-			return;
-		}
 		int32       mods  = 0;
 		const char* bytes = NULL;
+		if (TransportKey (_session, msg)) {
+			if (msg->FindString ("bytes", &bytes) == B_OK && bytes[0] == B_HOME) {
+				ShowStart ();
+			}
+			return;
+		}
 		if (msg->what == B_KEY_DOWN && msg->FindString ("bytes", &bytes) == B_OK && bytes
 		    && (msg->FindInt32 ("modifiers", &mods), !(mods & (B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY)))) {
 			if (bytes[0] == 's' || bytes[0] == 'S') {
@@ -1604,6 +1873,11 @@ EditorWindow::MessageReceived (BMessage* msg)
 			break;
 		}
 
+		case kMsgFit:
+			_timeline->Fit ();
+			_hscroll->SetValue (0);
+			break;
+
 		case kMsgVWheel: {
 			float dy = 0;
 			msg->FindFloat ("dy", &dy);
@@ -1636,7 +1910,12 @@ EditorWindow::MessageReceived (BMessage* msg)
 				break;
 			}
 			RegionSelection regions = _timeline->Selection ();
+			Area            area    = _timeline->SelectedArea ();
 			_timeline->ClearSelection ();
+			if (!area.IsEmpty ()) {
+				RunInApp ([session, area] { DeleteArea (session, area, "delete area"); });
+				break;
+			}
 			RunInApp ([session, regions] { DeleteRegions (session, regions, regions.size () > 1 ? "delete regions" : "delete region"); });
 			break;
 		}
@@ -1645,6 +1924,19 @@ EditorWindow::MessageReceived (BMessage* msg)
 		case kMsgCopy:
 		case kMsgDuplicate: {
 			RegionSelection regions = _timeline->Selection ();
+			Area            area    = _timeline->SelectedArea ();
+			if (!area.IsEmpty ()) {
+				BMessenger me (this);
+				if (msg->what == kMsgCopy) {
+					RunInApp ([area] { CopyArea (area); });
+				} else if (msg->what == kMsgCut) {
+					_timeline->ClearSelection ();
+					RunInApp ([session, area] { CutArea (session, area); });
+				} else {
+					RunInApp ([session, area, me] { DuplicateArea (session, area, me, kMsgSelect); });
+				}
+				break;
+			}
 			if (msg->what == kMsgCopy) {
 				RunInApp ([regions] { CopyRegions (regions); });
 			} else if (msg->what == kMsgCut) {
@@ -1737,6 +2029,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 		}
 
 		case kMsgStart:
+			ShowStart ();
 			RunInApp ([session] { session->goto_start (); });
 			break;
 
@@ -1855,7 +2148,9 @@ EditorWindow::MessageReceived (BMessage* msg)
 		}
 
 		default:
-			if (!RecordingMessage (session, msg, _timeline->Selected ()) && !RegionMenuMessage (this, _session, _timeline->Selection (), msg, kMsgSelect)) {
+			samplepos_t from, to;
+			_timeline->SelectedRange (from, to);
+			if (!RecordingMessage (session, msg, _timeline->Selected (), from, to) && !RegionMenuMessage (this, _session, _timeline->Selection (), msg, kMsgSelect)) {
 				BWindow::MessageReceived (msg);
 			}
 	}

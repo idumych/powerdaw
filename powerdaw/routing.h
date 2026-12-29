@@ -69,6 +69,12 @@ public:
 /* the mixer strip's Input and Output menus and its Sends… button; updates itself */
 BView* NewRoutingView (std::shared_ptr<ARDOUR::Route>);
 
+/* On the app thread. Puts r in front of before (last without one) in the session window and
+ * the mixer; undoable. */
+void MoveRoute (ARDOUR::Session*, std::shared_ptr<ARDOUR::Route> r, std::shared_ptr<ARDOUR::Route> before);
+/* a new track or bus after r with the same settings, plugins and regions */
+void DuplicateRoute (std::shared_ptr<ARDOUR::Route> r);
+
 /* a strip's or track header's name: follows renames, secondary click opens RouteMenu */
 BStringView* NewRouteName (std::shared_ptr<ARDOUR::Route>);
 

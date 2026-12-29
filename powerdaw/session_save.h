@@ -4,7 +4,7 @@
  */
 #pragma once
 
-namespace ARDOUR { class Session; }
+namespace ARDOUR { class Session; struct CleanupReport; }
 
 class BFilePanel;
 class BMenu;
@@ -23,6 +23,12 @@ void EnableSaveButton (BFilePanel*);
 
 /* the file panel for Save as…; it sends the app kMsgSaveAs */
 void ShowSaveAs (ARDOUR::Session*);
+
+/* Asks, then moves the recordings nothing uses to the session's "dead" folder. What the
+ * takes and the other snapshots use stays. Saves the session. */
+void CleanUpFiles (ARDOUR::Session*);
+/* the moving, without the questions and saving */
+bool MoveUnusedFiles (ARDOUR::Session*, ARDOUR::CleanupReport&);
 
 /* Copies the whole session into a new folder, "name" in "directory", with progress and
  * Cancel. The session then goes on in the new folder and the old one stays as last saved. */

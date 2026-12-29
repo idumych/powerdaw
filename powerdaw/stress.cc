@@ -16,6 +16,7 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "clipboard.h"
 #include "fades.h"
 #include "markers.h"
 #include "groups.h"
@@ -699,6 +700,9 @@ static std::vector<Change> changes = {
 			RemoveRoute (*TheSession (), r);
 		}
 	} },
+	{ "duplicate route", 4, [] { if (Routes ().size () < most_routes) if (RoutePtr r = Pick (Routes ())) DuplicateRoute (r); } },
+	{ "move route", 6, [] { MoveRoute (TheSession (), Pick (Routes ()), Chance (20) ? NULL : Pick (Routes ())); } },
+	{ "narrow strips", 2, [] { if (BWindow* w = Window<MixerWindow> ()) w->PostMessage ('Mnar'); } },
 	{ "rename route", 6, [] { if (RoutePtr r = Pick (Routes ())) r->set_name ((r->is_track () ? "T" : "B") + std::to_string (Random (30))); } },
 	{ "connect", 8, Connect },
 	{ "send", 10, SendTo },
@@ -728,6 +732,25 @@ static std::vector<Change> changes = {
 	{ "cut or copy", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor (Chance (50) ? 'Ecut' : 'Ecop', r); } },
 	{ "paste", 6, [] { TellEditor ('Epst'); } },
 	{ "duplicate", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edup', r); } },
+	{ "area", 10, [] {
+		Area area;
+		area.start = Fraction () * 3 * TheSession ()->nominal_sample_rate ();
+		area.end   = area.start + 1 + Fraction () * TheSession ()->nominal_sample_rate ();
+		for (auto const& r : Routes (IsTrack)) {
+			if (Chance (40)) {
+				area.tracks.push_back (std::dynamic_pointer_cast<Track> (r));
+			}
+		}
+		if (area.IsEmpty ()) {
+			return;
+		}
+		switch (Random (4)) {
+			case 0: CopyArea (area); break;
+			case 1: CutArea (TheSession (), area); break;
+			case 2: DuplicateArea (TheSession (), area, BMessenger (Window<EditorWindow> ()), 'Esel'); break;
+			case 3: DeleteArea (TheSession (), area, "delete area"); break;
+		}
+	} },
 	{ "all regions", 5, [] {
 		const uint32 what[] = { 'Ecut', 'Ecop', 'Edup', 'Espl', 'Rmut', 'Rmut' };
 		if (Chance (40)) { // doubling all of them again and again would never end
@@ -786,6 +809,8 @@ static std::vector<Change> changes = {
 	{ "region layer", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) SetLayer (TheSession (), r, Chance (50)); } },
 	{ "monitoring", 4, [] { if (TrackPtr t = std::dynamic_pointer_cast<Track> (Pick (Routes (IsTrack)))) SetMonitoring (t, MonitorChoice (Random (3))); } },
 	{ "punch range", 3, [] { const samplepos_t at = Fraction () * 3 * TheSession ()->nominal_sample_rate (); SetPunchRange (TheSession (), at, at + 24000); } },
+	{ "loop range", 3, [] { const samplepos_t at = Fraction () * 3 * TheSession ()->nominal_sample_rate (); SetLoopRange (TheSession (), at, at + 24000); } },
+	{ "count-in bars", 1, [] { TheSession ()->config.set_count_in_bars (1 + Random (2)); TheSession ()->config.set_count_in (Chance (50)); } },
 	{ "punch, count-in", 3, [] { TellEditor (Chance (50) ? 'Rpun' : 'Rcnt'); } },
 	{ "record", 5, [] {
 		Session* s = TheSession ();
@@ -811,6 +836,13 @@ static std::vector<Change> changes = {
 	{ "autosave", 3, [] { Autosave (TheSession ()); } },
 	{ "save snapshot", 1, [] { TheSession ()->save_state ("snapshot " + std::to_string (Random (3))); } },
 	{ "save as", 1, SaveCopy },
+	{ "clean up", 2, [] {
+		if (!TheSession ()->actively_recording ()) {
+			CleanupReport report;
+			MoveUnusedFiles (TheSession (), report);
+			TheSession ()->save_state ("");
+		}
+	} },
 	{ "export MIDI", 4, ExportMidiFile },
 	{ "import MIDI", 3, ImportMidiFiles },
 };

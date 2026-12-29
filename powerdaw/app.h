@@ -30,6 +30,7 @@ enum {
 	kMsgOpenPath       = 'Opth', // "path": session folder
 	kMsgCreateSession  = 'Ccrt', // "name", "folder", "rate"
 	kMsgSave           = 'Nsav',
+	kMsgCleanUp        = 'Nclu',
 	kMsgShowSaveAs     = 'Wsas',
 	kMsgSaveAs         = 'Nsas', // "directory", "name": of the new session
 	kMsgCloseSession   = 'Ncls',

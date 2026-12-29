@@ -147,6 +147,14 @@ Work on a copy: File ▸ **Save as…**. Any of these, in any order:
 10. `pkgman install namku rktuner` (from the Spritz Depot repository), then add them with
     **Add plugin…**. Do their own controls show, and do the knobs do what they say?
 
+11. Hold Alt and drag over a few tracks to select part of them. Alt+C, click the ruler somewhere
+    else, Alt+V.
+12. Drag along the time ruler to make a loop, turn on **Loop** and play. Drag an end of the green bar.
+13. Drag a track by its name to another place. Try View ▸ **Fit session**, and in the Mixer
+    View ▸ **Narrow strips**.
+14. File ▸ **Clean up unused files…**. Do the files in the folder `dead` belong there, and does
+    the session still play as before?
+
 *Note:* clicks that sound uneven, and claps that are always early or late by the same amount.
 
 ## At the end
