@@ -5,6 +5,7 @@
 #include "fades.h"
 
 #include "app.h"
+#include "takes.h"
 
 #include <MenuItem.h>
 #include <PopUpMenu.h>
@@ -406,19 +407,20 @@ AddFadeItems (BMenu* menu, Session* session, AudioPtr const& ar, FadeEnd end)
 void
 FadeMenu (BView* view, BPoint where, Session* session, std::shared_ptr<Region> const& reg, FadeEnd end)
 {
-	AudioPtr ar = Audio (reg);
-	if (!ar) {
-		return;
-	}
+	AudioPtr    ar   = Audio (reg);
 	BPopUpMenu* menu = new BPopUpMenu ("fades", false, false);
 	if (end != FadeNone) {
 		AddFadeItems (menu, session, ar, end);
-	} else {
+	} else if (ar) {
 		for (FadeEnd e : { FadeIn, FadeOut }) {
 			BMenu* sub = new BMenu (e == FadeIn ? "Fade in" : "Fade out");
 			AddFadeItems (sub, session, ar, e);
 			menu->AddItem (sub);
 		}
+		menu->AddSeparatorItem ();
+	}
+	if (end == FadeNone) {
+		AddLayerItems (menu, session, reg);
 	}
 	menu->SetAsyncAutoDestruct (true);
 	menu->Go (view->ConvertToScreen (where), true, true, true);

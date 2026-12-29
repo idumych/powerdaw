@@ -272,6 +272,7 @@ Track::set_state (const XMLNode& node, int version)
 
 			if (name == _record_enable_control->name()) {
 				_record_enable_control->set_state (*child, version);
+				_record_prepared = _record_enable_control->get_value () > 0; // or its meter leaves the input on the next change of the transport
 			} else if (name == _record_safe_control->name()) {
 				_record_safe_control->set_state (*child, version);
 			} else if (name == _monitoring_control->name()) {

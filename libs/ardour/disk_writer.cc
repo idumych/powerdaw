@@ -1570,7 +1570,8 @@ DiskWriter::configure_io (ChanCount in, ChanCount out)
 		return !changed;
 	}
 
-	if (record_enabled() || changed) {
+	/* not while something is captured but not in regions yet, as after a punch-out */
+	if (changed || (record_enabled() && get_captured_samples () == 0)) {
 		reset_write_sources (false);
 	}
 
@@ -1580,7 +1581,9 @@ DiskWriter::configure_io (ChanCount in, ChanCount out)
 int
 DiskWriter::use_playlist (DataType dt, std::shared_ptr<Playlist> playlist)
 {
-	bool reset_ws = _playlists[dt] != playlist;
+	/* what is captured but not in regions yet (the transport hasn't stopped since)
+	 * needs the sources it is in */
+	bool reset_ws = _playlists[dt] != playlist && get_captured_samples () == 0;
 
 	if (DiskIOProcessor::use_playlist (dt, playlist)) {
 		return -1;

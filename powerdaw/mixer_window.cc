@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "automation.h"
+#include "recording.h"
 #include "routing.h"
 #include "plugins.h"
 #include "windows.h"
@@ -94,7 +95,7 @@ class MixerStrip : public BView
 {
 public:
 	MixerStrip (std::shared_ptr<Route> route, int32 index, BHandler* target)
-		: BView ("strip", B_WILL_DRAW)
+		: BView ("strip", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE)
 		, _route (route)
 		, _target (target)
 		, _last_user (0)
@@ -134,11 +135,15 @@ public:
 			.SetInsets (B_USE_SMALL_SPACING)
 			.Add (_name)
 			.Add (NewRoutingView (route))
+			.Add (NewMonitorMenu (route))
 			.Add (_processors)
 			.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
 				.Add (_gain)
-				.Add (_meter)
+				.AddGroup (B_VERTICAL, 1)
+					.Add (NewClipLamp (route))
+					.Add (_meter)
+				.End ()
 			.End ()
 			.Add (_db)
 			.AddGroup (B_HORIZONTAL, 2)

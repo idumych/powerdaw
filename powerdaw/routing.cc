@@ -4,6 +4,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "routing.h"
+#include "takes.h"
 #include "app.h"
 #include "windows.h"
 
@@ -63,13 +64,6 @@ WithRoute (std::weak_ptr<Route> weak, RouteCall f)
 		}
 	});
 }
-
-/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
-class SessionWindow
-{
-public:
-	virtual ~SessionWindow () {}
-};
 
 /* ---- connections ----------------------------------------------------------- */
 
@@ -839,6 +833,10 @@ RouteMenu (BView* view, BPoint where, std::shared_ptr<Route> r)
 	BPopUpMenu* menu = new BPopUpMenu ("route", false, false);
 	AddRouteItem (menu, "Rename…", r, true);
 	AddRouteItem (menu, "Remove", r, false);
+	if (std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r)) {
+		menu->AddSeparatorItem ();
+		menu->AddItem (NewTakesMenu ("Takes", t));
+	}
 	menu->SetAsyncAutoDestruct (true);
 	menu->Go (view->ConvertToScreen (where), true, true, true);
 }
@@ -855,6 +853,7 @@ AddRoutingItems (BMenu* track, ARDOUR::Session* session)
 			}
 		}));
 	}
+	AddTakesItem (track, session);
 }
 
 class RouteName : public BStringView

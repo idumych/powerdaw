@@ -58,6 +58,13 @@ private:
 	std::function<void ()> _f;
 };
 
+/* Windows that hold on to a route or the session: CloseRoutingWindows () finds them. */
+class SessionWindow
+{
+public:
+	virtual ~SessionWindow () {}
+};
+
 /* the mixer strip's Input and Output menus and its Sends… button; updates itself */
 BView* NewRoutingView (std::shared_ptr<ARDOUR::Route>);
 

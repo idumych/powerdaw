@@ -20,8 +20,10 @@
 #include "markers.h"
 #include "midi.h"
 #include "plugins.h"
+#include "recording.h"
 #include "routing.h"
 #include "snap.h"
+#include "takes.h"
 #include "tempo.h"
 #include "undo.h"
 #include "windows.h"
@@ -338,7 +340,7 @@ Connect ()
 		return;
 	}
 	Session* s = TheSession ();
-	if (Chance (25)) {
+	if (Chance (25) && !s->actively_recording ()) {
 		std::vector<std::shared_ptr<Bundle>> fit;
 		for (auto const& b : *s->bundles ()) {
 			if (b->ports_are_outputs () && b->nchannels () == r->n_inputs ()) {
@@ -543,7 +545,7 @@ static std::vector<Change> changes = {
 		}
 	} },
 	{ "remove route", 14, [] {
-		if (Routes ().size () > least_routes) {
+		if (Routes ().size () > least_routes && !TheSession ()->actively_recording ()) { // as in the menu
 			std::weak_ptr<Route> r = Pick (Routes ());
 			RemoveRoute (*TheSession (), r);
 		}
@@ -597,6 +599,26 @@ static std::vector<Change> changes = {
 	{ "go to marker", 2, [] { TellEditor (Chance (50) ? 'Tmkp' : 'Tmkn'); } },
 	{ "metronome", 2, [] { TellEditor ('Tmet'); } },
 	{ "fade", 6, EditFade },
+	{ "take", 8, [] {
+		TrackPtr t = std::dynamic_pointer_cast<Track> (Pick (Routes (IsTrack)));
+		if (!t) return;
+		auto take = Pick (Takes (t));
+		switch (Random (5)) {
+			case 0: NewTake (t); break;
+			case 1: RenameTake (TheSession (), take, "take " + std::to_string (Random (30))); break;
+			case 2: if (!take->used ()) DeleteTake (t, take); break;
+			default: UseTake (t, take); break;
+		}
+	} },
+	{ "region layer", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) SetLayer (TheSession (), r, Chance (50)); } },
+	{ "monitoring", 4, [] { if (TrackPtr t = std::dynamic_pointer_cast<Track> (Pick (Routes (IsTrack)))) SetMonitoring (t, MonitorChoice (Random (3))); } },
+	{ "punch range", 3, [] { const samplepos_t at = Fraction () * 3 * TheSession ()->nominal_sample_rate (); SetPunchRange (TheSession (), at, at + 24000); } },
+	{ "punch, count-in", 3, [] { TellEditor (Chance (50) ? 'Rpun' : 'Rcnt'); } },
+	{ "record", 5, [] {
+		Session* s = TheSession ();
+		if (TrackPtr t = std::dynamic_pointer_cast<Track> (Pick (Routes (IsTrack)))) t->rec_enable_control ()->set_value (Chance (50), PBD::Controllable::NoGroup);
+		s->actively_recording () ? s->disable_record (false) : s->maybe_enable_record ();
+	} },
 	{ "split region", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Espl', r); } },
 	{ "delete region", 3, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edel', r); } },
 	{ "add MIDI region", 6, [] {
@@ -611,7 +633,7 @@ static std::vector<Change> changes = {
 	{ "close a window", 6, CloseSomeWindow },
 	{ "locate", 3, [] { TheSession ()->request_locate (Fraction () * 3 * TheSession ()->nominal_sample_rate ()); } },
 	{ "loop", 3, [] { PlayLoop (Chance (80)); } },
-	{ "stop or play", 2, [] { TheSession ()->transport_rolling () ? TheSession ()->request_stop () : TheSession ()->request_roll (TRS_UI); } },
+	{ "stop or play", 2, [] { IsRolling (TheSession ()) ? TheSession ()->request_stop () : TheSession ()->request_roll (TRS_UI); } },
 	{ "save", 1, [] { TheSession ()->save_state (""); } },
 };
 
@@ -750,16 +772,23 @@ Drive (void*)
 		}
 		/* whatever happened, it must still play */
 		samplepos_t at = 0;
-		Do ("play on", [] { PlayLoop (true); });
-		snooze (1500000);
-		Do ("still playing?", [&] { at = TheSession ()->transport_rolling () ? TheSession ()->audible_sample () : -1; });
-		snooze (200000);
-		Do ("still playing?", [&] {
-			if (at < 0 || at == TheSession ()->audible_sample ()) {
-				fprintf (stderr, "STRESS ERROR: the transport is stuck after change %d\n", change.load ());
-				++errors;
-			}
+		Do ("play on", [] {
+			TheSession ()->disable_record (false); // no count-in now
+			PlayLoop (true);
 		});
+		snooze (1500000);
+		/* a locate can take seconds with 50 tracks: stuck is when it doesn't move for ten */
+		bool moves = false;
+		for (int i = 0; i < 50 && !moves; ++i) {
+			samplepos_t before = at;
+			Do ("still playing?", [&] { at = TheSession ()->transport_rolling () ? TheSession ()->audible_sample () : -1; });
+			moves = i > 0 && at >= 0 && before >= 0 && at != before;
+			snooze (200000);
+		}
+		if (!moves) {
+			fprintf (stderr, "STRESS ERROR: the transport is stuck after change %d\n", change.load ());
+			++errors;
+		}
 		slowest_close = std::max (slowest_close, Do ("close session", [] {
 			StopTransport (TheSession ()); // ends automation passes, or the app asks whether to save them
 			SaveClean ();

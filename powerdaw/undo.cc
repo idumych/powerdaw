@@ -22,11 +22,14 @@
 #include "ardour/automation_watch.h"
 #include "ardour/io.h"
 #include "ardour/location.h"
+#include "ardour/playlist.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/port.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
+#include "ardour/session_playlists.h"
+#include "ardour/track.h"
 
 using namespace ARDOUR;
 
@@ -422,6 +425,26 @@ SetPropertyStep (InsertPtr insert, uint32_t key, Variant const& value)
 		}
 	};
 	AddStep (route, "change " + insert->display_name (), [set, before] { set (before); }, [set, value] { set (value); });
+}
+
+void
+PlaylistStep (std::shared_ptr<Track> track, std::string const& name, std::function<void ()> change)
+{
+	const PBD::ID before = track->playlist ()->id ();
+	change ();
+	const PBD::ID after = track->playlist ()->id ();
+	if (before == after) {
+		return;
+	}
+	std::weak_ptr<Track> weak = track;
+	auto                 use  = [weak] (PBD::ID const& id) {
+		std::shared_ptr<Track>    track    = weak.lock ();
+		std::shared_ptr<Playlist> playlist = track ? track->session ().playlists ()->by_id (id) : NULL;
+		if (playlist && track->get_captured_samples () == 0) { // not deleted since, nor just recorded on
+			track->use_playlist (track->data_type (), playlist);
+		}
+	};
+	AddStep (track, name, [use, before] { use (before); }, [use, after] { use (after); });
 }
 
 /* ---- controls -------------------------------------------------------------------- */

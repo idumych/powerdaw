@@ -4,10 +4,11 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
-namespace ARDOUR { class AutomationControl; class PluginInsert; class Processor; class Route; class Variant; }
+namespace ARDOUR { class AutomationControl; class PluginInsert; class Processor; class Route; class Track; class Variant; }
 
 /* All on the app thread. Each makes one step in the session's undo history, between the
  * region edits. The steps last until the session is closed: they aren't saved with it. */
@@ -27,6 +28,9 @@ bool LoadPresetStep (std::shared_ptr<ARDOUR::PluginInsert>, std::string const& u
 
 /* a file or a text of a plugin */
 void SetPropertyStep (std::shared_ptr<ARDOUR::PluginInsert>, uint32_t key, ARDOUR::Variant const&);
+
+/* Runs `change`, which makes the track use another of its playlists (its takes) */
+void PlaylistStep (std::shared_ptr<ARDOUR::Track>, std::string const& name, std::function<void ()> change);
 
 class Untouched;
 
