@@ -1027,6 +1027,7 @@ PortManager::connect_callback (const string& a, const string& b, bool conn)
 		}
 	}
 
+	std::lock_guard<std::recursive_mutex> lm (_connect_callback_lock);
 	PortConnectedOrDisconnected (
 	    port_a, a,
 	    port_b, b,

@@ -24,6 +24,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -230,6 +231,11 @@ public:
 	int  graph_order_callback ();
 	void connect_callback (const std::string&, const std::string&, bool connection);
 
+	/** Wait until a connect_callback that runs in another thread is done. For destructors of
+	 * what is connected to its signals, after dropping these connections: the callback may
+	 * be just about to call the object. Don't hold the process lock. */
+	void finish_connect_callback () { std::lock_guard<std::recursive_mutex> lm (_connect_callback_lock); }
+
 	bool port_remove_in_progress () const
 	{
 		return _port_remove_in_progress;
@@ -314,6 +320,8 @@ protected:
 	void set_port_buffer_sizes (pframes_t);
 
 private:
+	std::recursive_mutex _connect_callback_lock;
+
 	void run_input_meters (pframes_t, samplecnt_t);
 	void set_pretty_names (std::vector<std::string> const&, DataType, bool);
 	void fill_midi_port_info_locked ();

@@ -345,6 +345,7 @@ Route::~Route ()
 	 */
 
 	drop_connections ();
+	_session.engine ().finish_connect_callback ();
 
 	/* don't use clear_processors here, as it depends on the session which may
 	   be half-destroyed by now

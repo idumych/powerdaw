@@ -100,6 +100,10 @@ IO::~IO ()
 {
 	DEBUG_TRACE (DEBUG::Ports, string_compose ("IO %1 unregisters %2 ports\n", name(), ports()->num_ports()));
 
+	/* the ports' signals may be calling connection_change () in the process thread */
+	drop_connections ();
+	_session.engine().finish_connect_callback ();
+
 	BLOCK_PROCESS_CALLBACK ();
 
 	for (auto const& p : *ports()) {
