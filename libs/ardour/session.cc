@@ -7986,6 +7986,12 @@ Session::auto_connect (const AutoConnectRequest& ar)
 
 	if (!route) { return; }
 
+	/* it can have been removed since, and must not be connected again then */
+	std::shared_ptr<RouteList const> r = routes.reader ();
+	if (std::find (r->begin (), r->end (), route) == r->end ()) {
+		return;
+	}
+
 	if (loading()) {
 		return;
 	}

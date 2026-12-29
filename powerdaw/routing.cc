@@ -16,6 +16,7 @@
 #include <LayoutBuilder.h>
 #include <MenuField.h>
 #include <MenuItem.h>
+#include <MessageRunner.h>
 #include <PopUpMenu.h>
 #include <Slider.h>
 #include <StringView.h>
@@ -69,17 +70,6 @@ class SessionWindow
 public:
 	virtual ~SessionWindow () {}
 };
-
-void
-CloseRoutingWindows ()
-{
-	for (int32 i = be_app->CountWindows () - 1; i >= 0; --i) {
-		BWindow* w = be_app->WindowAt (i);
-		if (dynamic_cast<SessionWindow*> (w) && w->Lock ()) {
-			w->Quit ();
-		}
-	}
-}
 
 /* ---- menus ---------------------------------------------------------------- */
 
@@ -636,37 +626,68 @@ private:
 	BTextControl*        _name;
 };
 
-/* The audio thread reports new and dropped connections at the end of its cycles: wait
- * until it has finished what it was reporting, and what was queued by now. */
+/* Removed tracks and buses that the engine isn't done with yet: destroying them right
+ * away crashes the audio thread, which reports new and dropped connections to them at the
+ * end of its cycles. Only used on the app thread. */
+struct RemovedRoute {
+	RoutePtr    route;
+	samplecnt_t since; // in processed samples, when it was last disconnected
+	bool        again; // disconnected a second time
+};
+static std::vector<RemovedRoute> removed;
+
 static void
-WaitForCycles ()
+LetGoOfRemoved ()
 {
 	AudioEngine* engine = AudioEngine::instance ();
-	samplecnt_t  seen   = engine->processed_samples ();
-	/* shortcut: gives up after 5 s, for an engine that says it runs and doesn't */
-	for (int i = 0, cycles = 0; i < 2500 && cycles < 3 && engine->running (); ++i) {
-		snooze (2000);
-		if (engine->processed_samples () != seen) {
-			seen = engine->processed_samples ();
-			++cycles;
+	for (auto i = removed.begin (); i != removed.end ();) {
+		samplecnt_t gone = engine->processed_samples () - i->since;
+		if (engine->running () && gone >= 0 && gone < 3 * (samplecnt_t)engine->samples_per_cycle ()) {
+			++i; // it can still be reporting connections, or have some queued to report
+		} else if (!i->again) {
+			/* the auto-connect thread may have connected a new track after the removal */
+			i->route->input ()->disconnect ();
+			i->route->output ()->disconnect ();
+			i->since = engine->processed_samples ();
+			i->again = true;
+			++i;
+		} else if (i->route.use_count () > 1) {
+			++i; // the windows let go of it at their next pulse
+		} else {
+			i = removed.erase (i);
 		}
+	}
+	if (App::Get ()->Session ()) {
+		App::Get ()->Session ()->auto_connect_thread_wakeup (); // it deletes the ports
 	}
 }
 
-/* On the app thread. Returns when the track's ports are gone: a new track may take
- * its name, and can't have ports of the same names before that. */
-static void
-RemoveRoute (ARDOUR::Session& session, std::weak_ptr<Route> weak)
+class Remover : public BHandler
 {
-	AudioEngine* engine = AudioEngine::instance ();
-	RoutePtr     route  = weak.lock ();
+public:
+	Remover () : BHandler ("remover") { be_app->AddHandler (this); }
 
-	std::vector<std::string> ports;
-	for (auto const& io : { route->input (), route->output () }) {
-		for (auto const& p : *io->ports ()) {
-			ports.push_back (engine->make_port_name_non_relative (p->name ()));
+	void Start ()
+	{
+		BMessage step (kMsgRemove);
+		BMessageRunner::StartSending (BMessenger (this), &step, 50000, 1);
+	}
+
+	void MessageReceived (BMessage*) override
+	{
+		LetGoOfRemoved ();
+		if (!removed.empty ()) {
+			Start ();
 		}
 	}
+};
+
+void
+RemoveRoute (ARDOUR::Session& session, std::weak_ptr<Route> weak)
+{
+	static Remover* remover = new Remover;
+	RoutePtr        route   = weak.lock ();
+
 	/* a bus being processed asks its sends for their track, which the removal clears */
 	std::vector<std::shared_ptr<Processor>> sends;
 	route->foreach_processor ([&sends] (std::weak_ptr<Processor> p) {
@@ -680,22 +701,34 @@ RemoveRoute (ARDOUR::Session& session, std::weak_ptr<Route> weak)
 	sends.clear ();
 	session.remove_route (route);
 
-	/* the audio thread must not be telling it about its connections when it's destroyed */
-	route->input ()->drop_connections ();
-	route->output ()->drop_connections ();
-	WaitForCycles ();
-	/* the auto-connect thread may have connected a new track after the removal */
-	route->input ()->disconnect ();
-	route->output ()->disconnect ();
-	WaitForCycles ();
-	route.reset ();
-	/* the windows let go of it at their next pulse, then the engine's auto-connect
-	 * thread deletes the ports; at most a second, in case something else holds it */
-	for (int i = 0; i < 200 && std::any_of (ports.begin (), ports.end (), [=] (std::string const& name) {
-			return bool (engine->port_engine ().get_port_by_name (name)); }); ++i) {
-		session.auto_connect_thread_wakeup ();
+	/* a new track may take its name now, and needs ports of that name. Then the audio thread
+	 * mustn't tell it about its connections any more; renaming connects that again. */
+	const std::string name = "removed " + route->id ().to_s ();
+	for (auto const& io : { route->input (), route->output () }) {
+		io->set_name (name);
+		io->drop_connections ();
+	}
+	if (removed.empty ()) {
+		remover->Start ();
+	}
+	removed.push_back ({ route, AudioEngine::instance ()->processed_samples (), false });
+}
+
+void
+CloseRoutingWindows ()
+{
+	for (int32 i = be_app->CountWindows () - 1; i >= 0; --i) {
+		BWindow* w = be_app->WindowAt (i);
+		if (dynamic_cast<SessionWindow*> (w) && w->Lock ()) {
+			w->Quit ();
+		}
+	}
+	/* removed tracks can't outlive the session. At most 2 s, in case something else holds one */
+	for (int i = 0; !removed.empty () && i < 400; ++i) {
+		LetGoOfRemoved ();
 		snooze (5000);
 	}
+	removed.clear ();
 }
 
 class RemoveAlert : public BAlert, public SessionWindow

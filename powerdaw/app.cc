@@ -489,7 +489,6 @@ App::CloseSession (bool ask)
 		}
 	}
 	/* the windows read the session: close them before it goes, keeping their frames */
-	CloseRoutingWindows ();
 	ClosePianoRolls ();
 	ClosePluginWindows ();
 	if (_mixer && _mixer->Lock ()) {
@@ -504,6 +503,7 @@ App::CloseSession (bool ask)
 		_editor->Quit ();
 	}
 	_editor = NULL;
+	CloseRoutingWindows (); // last: it waits until no window holds a removed track any more
 	SaveSettings ();
 
 	_session_connections.drop_connections ();

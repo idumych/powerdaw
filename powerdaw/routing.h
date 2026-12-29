@@ -51,8 +51,11 @@ void RouteMenu (BView*, BPoint where, std::shared_ptr<ARDOUR::Route>);
 /* Track ▸ Add bus…, Rename ▸ and Remove ▸ */
 void AddRoutingItems (BMenu* track_menu, ARDOUR::Session*);
 
+/* on the app thread: removes a track or bus, also while playing */
+void RemoveRoute (ARDOUR::Session&, std::weak_ptr<ARDOUR::Route>);
+
 /* on the app thread: 0 is left, 1 is right */
 void PanRoute (std::shared_ptr<ARDOUR::Route>, double azimuth);
 
-/* closes this file's windows, before the session goes */
+/* closes this file's windows and lets go of removed tracks, before the session goes */
 void CloseRoutingWindows ();
