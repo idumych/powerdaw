@@ -167,9 +167,15 @@ Port::port_connected_or_disconnected (std::weak_ptr<Port> w0, std::string n1, st
 	/* a cheaper, less hacky way to do boost::shared_from_this() ...  */
 	std::shared_ptr<Port> pself = AudioEngine::instance()->get_port_by_name (name());
 
+	/* This comes some time after the connection was made, by Port::connect () if both ports
+	 * are ours, which has noted it already. One of them can have been disconnected, renamed
+	 * or removed since: its old name would stay in the session file for good.
+	 */
 	if (p0 == pself) {
 		if (con) {
-			insert_connection (n2);
+			if (!AudioEngine::instance()->port_is_mine (n2) || connected_to (n2)) {
+				insert_connection (n2);
+			}
 		} else {
 			erase_connection (n2);
 		}
@@ -177,7 +183,9 @@ Port::port_connected_or_disconnected (std::weak_ptr<Port> w0, std::string n1, st
 	}
 	if (p1 == pself) {
 		if (con) {
-			insert_connection (n1);
+			if (!AudioEngine::instance()->port_is_mine (n1) || connected_to (n1)) {
+				insert_connection (n1);
+			}
 		} else {
 			erase_connection (n1);
 		}
