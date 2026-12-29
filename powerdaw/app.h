@@ -30,12 +30,16 @@ enum {
 	kMsgOpenPath       = 'Opth', // "path": session folder
 	kMsgCreateSession  = 'Ccrt', // "name", "folder", "rate"
 	kMsgSave           = 'Nsav',
+	kMsgShowSaveAs     = 'Wsas',
+	kMsgSaveAs         = 'Nsas', // "directory", "name": of the new session
 	kMsgCloseSession   = 'Ncls',
 	kMsgShowMixer      = 'Wmix',
 	kMsgShowSettings   = 'Wset',
 	kMsgShowExport     = 'Wexp',
 	kMsgShowImport     = 'Wimp',
-	kMsgImportRefs     = 'Rimp', // "refs": audio files for new tracks at the playhead
+	kMsgImportRefs     = 'Rimp', // "refs": audio and MIDI files for new tracks at the playhead
+	kMsgSaveMidi       = 'Nmid', // "directory", "name": of the MIDI file to write
+	kMsgAutosave       = 'Nasv',
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // "req": pointer to a queued call
 	kMsgSessionChanged = 'Sses', // to windows: session opened or closed
@@ -82,6 +86,9 @@ public:
 
 	BMessage& Settings () { return _settings; }
 	const std::vector<std::string>& Recent () const { return _recent; }
+
+	/* Save as… gave the open session a new folder */
+	void SessionMoved (const std::string& folder);
 
 	static App* Get () { return static_cast<App*> (be_app); }
 

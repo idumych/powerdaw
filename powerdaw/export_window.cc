@@ -3,11 +3,12 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  *
  * libardour's SimpleExport knows the presets, the session range and the master
- * bus. The engine side (Exporter) lives on the app thread; the window follows the
+ * bus; stems get a channel configuration for each track and bus instead. The engine side (Exporter) lives on the app thread; the window follows the
  * ExportStatus, which any thread may read or abort.
  */
 #include "export_window.h"
 #include "app.h"
+#include "windows.h"
 
 #include <Alert.h>
 #include <Button.h>
@@ -25,6 +26,9 @@
 #include <Window.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,7 +40,10 @@
 #include "pbd/mutex.h"
 #include "pbd/receiver.h"
 
+#include "ardour/audio_port.h"
 #include "ardour/audioengine.h"
+#include "ardour/export_channel.h"
+#include "ardour/export_channel_configuration.h"
 #include "ardour/export_filename.h"
 #include "ardour/export_format_specification.h"
 #include "ardour/export_handler.h"
@@ -44,10 +51,14 @@
 #include "ardour/export_profile_manager.h"
 #include "ardour/export_status.h"
 #include "ardour/export_timespan.h"
+#include "ardour/io.h"
 #include "ardour/location.h"
+#include "ardour/route.h"
+#include "ardour/playlist.h"
 #include "ardour/session.h"
 #include "ardour/session_directory.h"
 #include "ardour/simple_export.h"
+#include "ardour/track.h"
 
 using namespace ARDOUR;
 
@@ -56,6 +67,7 @@ enum {
 	kMsgChooseFolder   = 'Xfld',
 	kMsgPulse          = 'Xpls',
 	kMsgFormChanged    = 'Xfrm',
+	kMsgRange          = 'Xrng', // "start", "end": int64 samples
 	/* from the app thread */
 	kMsgExportConflict = 'Xcnf', // "file": existing files the export would replace
 	kMsgExportStarted  = 'Xsta', // "status": pointer to a shared_ptr<ExportStatus>, ours to delete
@@ -100,6 +112,17 @@ struct Preset {
 	std::string name;
 };
 
+/* what the window asks for */
+struct ExportJob {
+	std::string preset;
+	std::string name;
+	std::string folder;
+	samplepos_t start;
+	samplepos_t end;
+	bool        stems;   // a file for each track and bus, else one of the master bus
+	bool        replace; // files that are there
+};
+
 class Exporter : public SimpleExport
 {
 public:
@@ -118,16 +141,15 @@ public:
 	}
 
 	/* what stops this export, or an empty string; fills in Conflicts () */
-	std::string Prepare (std::string const& preset, std::string const& name, std::string const& folder)
+	std::string Prepare (ExportJob const& job)
 	{
-		Location* range = _session->locations ()->session_range_location ();
-		if (!range || range->start_sample () >= range->end_sample ()) {
+		if (job.start >= job.end) {
 			return "There is nothing to export yet. Record something first.";
 		}
-		if (!check_outputs ()) {
+		if (!job.stems && !check_outputs ()) {
 			return "The session has no master bus to export.";
 		}
-		if (!set_preset (preset)) {
+		if (!set_preset (job.preset)) {
 			return "The export format is gone.";
 		}
 		for (auto const& f : _manager->get_formats ()) {
@@ -137,16 +159,26 @@ public:
 				       "ffmpeg6_tools with HaikuDepot, then start PowerDAW again.";
 			}
 		}
-		set_folder (folder); // makes the folder if it isn't there
+		if (job.stems && !AddStems ()) {
+			return "There are no tracks or buses with sound to export.";
+		}
+		set_folder (job.folder); // makes the folder if it isn't there
 
 		/* the same set-up as SimpleExport::run_export (), so the warnings see the real file names */
-		ExportTimespanPtr span = _manager->get_timespans ().front ()->timespans->front ();
-		span->set_name (name);
+		auto spans = _manager->get_timespans ().front ()->timespans;
+		if (spans->empty ()) {
+			spans->push_back (_handler->add_timespan ()); // nothing is recorded, but a range was typed
+		}
+		ExportTimespanPtr span = spans->front ();
+		span->set_name (job.name);
 		span->set_realtime (false);
-		span->set_range (range->start_sample (), range->end_sample ());
+		span->set_range (job.start, job.end);
 		for (auto const& f : _manager->get_filenames ()) {
-			f->filename->set_folder (folder);
+			f->filename->set_folder (job.folder);
 			f->filename->set_timespan (span);
+			if (job.stems) {
+				f->filename->include_timespan = true; // "name_track.wav"
+			}
 		}
 		auto warnings = _manager->get_warnings ();
 		if (!warnings->errors.empty ()) {
@@ -156,7 +188,14 @@ public:
 
 		auto fn = _manager->get_filenames ().begin ();
 		for (auto const& f : _manager->get_formats ()) {
-			_files.push_back ((*fn++)->filename->get_path (f->format));
+			for (auto const& c : _manager->get_channel_configs ()) {
+				(*fn)->filename->set_channel_config (c->config);
+				_files.push_back ((*fn)->filename->get_path (f->format));
+			}
+			(*fn++)->filename->set_channel_config (ExportChannelConfigPtr ()); // it would keep the ports
+		}
+		if (std::set<std::string> (_files.begin (), _files.end ()).size () < _files.size ()) {
+			return "Two tracks would get the same file name. Rename one of them.";
 		}
 		return "";
 	}
@@ -209,6 +248,32 @@ public:
 	std::string                     LastError () { return _errors.Last (); }
 
 private:
+	/* one configuration for each track and bus: what it sends on, after its fader and pan */
+	bool AddStems ()
+	{
+		_manager->clear_channel_configs ();
+		bool any = false;
+		for (auto const& r : SortedRoutes (_session, false)) {
+			const uint32_t n = r->n_outputs ().n_audio ();
+			if (n == 0 || !r->active ()) {
+				continue; // MIDI without an instrument
+			}
+			ExportChannelConfigPtr config = _manager->add_channel_config ()->config;
+			config->set_name (r->name ());
+			for (uint32_t i = 0; i < n; ++i) {
+				PortExportChannel* channel = new PortExportChannel;
+				channel->add_port (r->output ()->audio (i));
+				config->register_channel (ExportChannelPtr (channel));
+			}
+			any = true;
+		}
+		/* each file made as loud as the next: their levels wouldn't be those of the mix */
+		for (auto const& f : _manager->get_formats ()) {
+			f->format->set_normalize (false);
+		}
+		return any;
+	}
+
 	ErrorCatcher             _errors;
 	std::vector<std::string> _files;
 	std::vector<std::string> _conflicts;
@@ -227,7 +292,7 @@ SendError (BMessenger window, std::string const& text)
 }
 
 void
-StartExport (BMessenger window, std::string const& preset, std::string const& name, std::string const& folder, bool replace)
+StartExport (BMessenger window, ExportJob const& job)
 {
 	ARDOUR::Session* session = App::Get ()->Session ();
 	if (!session || sExporter) {
@@ -239,12 +304,12 @@ StartExport (BMessenger window, std::string const& preset, std::string const& na
 	}
 	StopTransport (session); // a take that was ended while rolling on isn't in a region yet
 	std::unique_ptr<Exporter> exporter (new Exporter (session));
-	std::string error = exporter->Prepare (preset, name, folder);
+	std::string error = exporter->Prepare (job);
 	if (!error.empty ()) {
 		SendError (window, error);
 		return;
 	}
-	if (!exporter->Conflicts ().empty () && !replace) {
+	if (!exporter->Conflicts ().empty () && !job.replace) {
 		BMessage reply (kMsgExportConflict);
 		for (auto const& f : exporter->Conflicts ()) {
 			reply.AddString ("file", f.c_str ());
@@ -290,10 +355,88 @@ EndExport (BMessenger window)
 
 /* ---- the window -------------------------------------------------------------- */
 
+namespace {
+struct Range {
+	std::string name;
+	samplepos_t start;
+	samplepos_t end;
+};
+}
+
+/* the whole session, the loop and punch ranges, named ranges, and from each marker to the next */
+static std::vector<Range>
+Ranges (ARDOUR::Session* session)
+{
+	std::vector<Range>                             ranges;
+	std::vector<std::pair<samplepos_t, std::string> > marks;
+	samplepos_t                                    start = 0, end = 0;
+	Location*                                      whole = session->locations ()->session_range_location ();
+	if (whole) {
+		start = whole->start_sample ();
+		end   = whole->end_sample ();
+	}
+	ranges.push_back ({ "Whole session", start, end });
+	for (Location* l : session->locations ()->list ()) {
+		if (l->is_auto_loop ()) {
+			ranges.push_back ({ "Loop range", l->start_sample (), l->end_sample () });
+		} else if (l->is_auto_punch ()) {
+			ranges.push_back ({ "Punch range", l->start_sample (), l->end_sample () });
+		} else if (l->is_range_marker () && !l->is_hidden ()) {
+			ranges.push_back ({ l->name (), l->start_sample (), l->end_sample () });
+		} else if (l->is_mark () && !l->is_hidden ()) {
+			marks.push_back (std::make_pair (l->start_sample (), l->name ()));
+		}
+	}
+	std::sort (marks.begin (), marks.end ());
+	if (!marks.empty ()) {
+		marks.insert (marks.begin (), std::make_pair (start, std::string ("Start")));
+		marks.push_back (std::make_pair (end, std::string ("End")));
+	}
+	for (size_t i = 1; i < marks.size (); ++i) {
+		if (marks[i - 1].first < marks[i].first) {
+			ranges.push_back ({ marks[i - 1].second + " to " + marks[i].second, marks[i - 1].first, marks[i].first });
+		}
+	}
+	return ranges;
+}
+
+/* "3:07.250" */
+static std::string
+TimeText (samplepos_t at, samplecnt_t rate)
+{
+	const long long ms = llrint (at * 1000. / rate);
+	char            text[32];
+	snprintf (text, sizeof (text), "%lld:%02lld.%03lld", ms / 60000, ms / 1000 % 60, ms % 1000);
+	return text;
+}
+
+/* hours:minutes:seconds, the first ones may be left out; -1 if it isn't a time */
+static samplepos_t
+ParseTime (const char* text, samplecnt_t rate)
+{
+	double seconds = 0;
+	for (int part = 0; part < 3; ++part) {
+		char* end;
+		if (*text < '0' || *text > '9') { // strtod also takes signs, spaces and names
+			return -1;
+		}
+		seconds = seconds * 60 + strtod (text, &end);
+		if (*end == '\0') {
+			return llrint (seconds * rate);
+		}
+		if (*end != ':') {
+			return -1;
+		}
+		text = end + 1;
+	}
+	return -1;
+}
+
 class ExportWindow : public BWindow
 {
 public:
-	ExportWindow (std::vector<Preset> const& presets, std::string const& name, std::string const& folder, double seconds);
+	ExportWindow (std::vector<Preset> const& presets, std::string const& name, std::string const& folder,
+	              std::vector<Range> const& ranges, samplecnt_t rate);
 	~ExportWindow ();
 	void MessageReceived (BMessage*) override;
 	bool QuitRequested () override;
@@ -303,11 +446,16 @@ private:
 	void Running (bool);
 	void Pulse ();
 	void FormChanged ();
+	void SetRange (samplepos_t start, samplepos_t end);
 	void ShowAlert (std::string const& text);
 
 	BTextControl*   _name;
 	BTextControl*   _folder;
 	BMenuField*     _format;
+	BMenuField*     _what;
+	BMenuField*     _range;
+	BTextControl*   _from;
+	BTextControl*   _to;
 	BButton*        _choose;
 	BStatusBar*     _bar;
 	BString         _idle_text; // what gets exported
@@ -319,10 +467,15 @@ private:
 	bool            _ending;   // … or cleaning up after it
 	bool            _quit_when_done;
 
+	samplecnt_t     _rate;
+	samplepos_t     _start; // -1 if what is typed isn't a time
+	samplepos_t     _end;
+
 	std::shared_ptr<ExportStatus> _status; // set while an export runs
 };
 
-ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string const& name, std::string const& folder, double seconds)
+ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string const& name, std::string const& folder,
+                            std::vector<Range> const& ranges, samplecnt_t rate)
 	: BWindow (BRect (0, 0, 460, 200), "Export", B_TITLED_WINDOW,
 	           B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE | B_ASYNCHRONOUS_CONTROLS)
 	, _panel (NULL)
@@ -330,6 +483,7 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 	, _starting (false)
 	, _ending (false)
 	, _quit_when_done (false)
+	, _rate (rate)
 {
 	SetFeel (B_MODAL_APP_WINDOW_FEEL); // the engine can't do anything else meanwhile
 
@@ -356,11 +510,29 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 	_format = new BMenuField ("format", "Format:", menu);
 	_choose = new BButton ("choose", "Choose…", new BMessage (kMsgChooseFolder));
 
-	_idle_text.SetToFormat ("The whole session, %d:%04.1f, from the master bus", (int) (seconds / 60), seconds - 60 * (int) (seconds / 60));
+	menu = new BPopUpMenu ("what");
+	menu->AddItem (new BMenuItem ("The mix, from the master bus", new BMessage (kMsgFormChanged)));
+	menu->AddItem (new BMenuItem ("Each track and bus, as its own file", new BMessage (kMsgFormChanged)));
+	menu->ItemAt (0)->SetMarked (true);
+	_what = new BMenuField ("what", "Export:", menu);
+
+	menu = new BPopUpMenu ("range");
+	for (auto const& range : ranges) {
+		BMessage* m = new BMessage (kMsgRange);
+		m->AddInt64 ("start", range.start);
+		m->AddInt64 ("end", range.end);
+		menu->AddItem (new BMenuItem (range.name.c_str (), m));
+	}
+	menu->AddItem (new BMenuItem ("As typed", new BMessage (kMsgFormChanged)));
+	menu->ItemAt (0)->SetMarked (true);
+	_range = new BMenuField ("range", "Range:", menu);
+	_from  = new BTextControl ("from", "From:", "", NULL);
+	_to    = new BTextControl ("to", "To:", "", NULL);
+	_from->SetModificationMessage (new BMessage (kMsgFormChanged));
+	_to->SetModificationMessage (new BMessage (kMsgFormChanged));
 
 	_bar = new BStatusBar ("progress");
 	_bar->SetMaxValue (1);
-	_bar->SetText (_idle_text);
 
 	_cancel = new BButton ("cancel", "Cancel", new BMessage (B_QUIT_REQUESTED));
 	_export = new BButton ("export", "Export", new BMessage (kMsgExport));
@@ -373,6 +545,13 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 			.AddMenuField (_format, 0, 1, B_ALIGN_RIGHT, 1, 2)
 			.AddTextControl (_folder, 0, 2)
 			.Add (_choose, 2, 2)
+			.AddMenuField (_what, 0, 3, B_ALIGN_RIGHT, 1, 2)
+			.AddMenuField (_range, 0, 4, B_ALIGN_RIGHT, 1, 2)
+			.Add (_from->CreateLabelLayoutItem (), 0, 5)
+			.AddGroup (B_HORIZONTAL, B_USE_DEFAULT_SPACING, 1, 5, 2)
+				.Add (_from->CreateTextViewLayoutItem ())
+				.Add (_to)
+			.End ()
 		.End ()
 		.Add (_bar)
 		.AddGroup (B_HORIZONTAL)
@@ -381,6 +560,7 @@ ExportWindow::ExportWindow (std::vector<Preset> const& presets, std::string cons
 			.Add (_export)
 		.End ();
 
+	SetRange (ranges[0].start, ranges[0].end);
 	_name->MakeFocus (true);
 	_name->TextView ()->SelectAll ();
 	CenterOnScreen ();
@@ -401,10 +581,44 @@ ExportWindow::ShowAlert (std::string const& text)
 }
 
 void
+ExportWindow::SetRange (samplepos_t start, samplepos_t end)
+{
+	_start = start;
+	_end   = end;
+	_from->SetText (TimeText (start, _rate).c_str ());
+	_to->SetText (TimeText (end, _rate).c_str ());
+	FormChanged ();
+}
+
+void
 ExportWindow::FormChanged ()
 {
-	_export->SetEnabled (!_starting && !_ending && !_status && _name->TextView ()->TextLength () > 0 && _folder->TextView ()->TextLength () > 0);
+	/* a time that wasn't edited stays exact to the sample */
+	const bool new_start = TimeText (_start, _rate) != _from->Text ();
+	const bool new_end   = TimeText (_end, _rate) != _to->Text ();
+	if (new_start) {
+		_start = ParseTime (_from->Text (), _rate);
+	}
+	if (new_end) {
+		_end = ParseTime (_to->Text (), _rate);
+	}
+	if (new_start || new_end) {
+		_range->Menu ()->ItemAt (_range->Menu ()->CountItems () - 1)->SetMarked (true);
+	}
+	const bool times = _start >= 0 && _end >= 0;
+	const bool range = times && _start < _end;
+	const bool busy  = _starting || _ending || _status;
+	_export->SetEnabled (!busy && range && _name->TextView ()->TextLength () > 0 && _folder->TextView ()->TextLength () > 0);
 	_cancel->SetLabel ("Cancel");
+	if (range) {
+		_idle_text = "Length ";
+		_idle_text << TimeText (_end - _start, _rate).c_str ();
+	} else {
+		_idle_text = times ? "The range is empty" : "Times are minutes:seconds, such as 1:30.5";
+	}
+	if (!busy) {
+		_bar->SetTo (0, _idle_text);
+	}
 }
 
 void
@@ -413,6 +627,10 @@ ExportWindow::Running (bool running)
 	_name->SetEnabled (!running);
 	_folder->SetEnabled (!running);
 	_format->SetEnabled (!running);
+	_what->SetEnabled (!running);
+	_range->SetEnabled (!running);
+	_from->SetEnabled (!running);
+	_to->SetEnabled (!running);
 	_choose->SetEnabled (!running);
 	FormChanged ();
 }
@@ -431,9 +649,9 @@ ExportWindow::Export (bool replace)
 	_bar->SetMaxValue (1);
 	_bar->SetText ("Starting…");
 
-	const BMessenger  self (this);
-	const std::string preset = id, name = _name->Text (), folder = _folder->Text ();
-	RunInApp ([=] { StartExport (self, preset, name, folder, replace); });
+	const BMessenger self (this);
+	const ExportJob  job { id, _name->Text (), _folder->Text (), _start, _end, _what->Menu ()->FindMarkedIndex () == 1, replace };
+	RunInApp ([=] { StartExport (self, job); });
 }
 
 void
@@ -500,6 +718,10 @@ ExportWindow::MessageReceived (BMessage* msg)
 			FormChanged ();
 			break;
 
+		case kMsgRange:
+			SetRange (msg->GetInt64 ("start", 0), msg->GetInt64 ("end", 0));
+			break;
+
 		case kMsgChooseFolder: {
 			if (!_panel) {
 				BMessenger self (this);
@@ -530,8 +752,14 @@ ExportWindow::MessageReceived (BMessage* msg)
 			BString     text;
 			const char* file;
 			int32       n = 0;
+			const int32 most = 12;
 			for (; msg->FindString ("file", n, &file) == B_OK; ++n) {
-				text << "\n" << BPath (file).Leaf ();
+				if (n < most) {
+					text << "\n" << BPath (file).Leaf ();
+				}
+			}
+			if (n > most) {
+				text << "\nand " << n - most << " more";
 			}
 			text.Prepend (n == 1 ? "This file is already in the folder. Do you want to replace it?\n"
 			                     : "These files are already in the folder. Do you want to replace them?\n");
@@ -605,11 +833,20 @@ ShowExport (ARDOUR::Session* session)
 		looper->Unlock ();
 		return;
 	}
-	Location* range = session->locations ()->session_range_location ();
-	double    secs  = range ? (range->end_sample () - range->start_sample ()) / (double) session->nominal_sample_rate () : 0;
+	/* The engine lets the session range grow with its own edits, known by their names, but
+	 * not with an import or a region moved to another track: "Whole session" would leave
+	 * their sound out. A range that Ardour's user set stays as it is. */
+	for (auto const& r : SortedRoutes (session, false)) {
+		std::shared_ptr<Track> track = std::dynamic_pointer_cast<Track> (r);
+		if (track && track->playlist () && !track->playlist ()->empty ()) {
+			const std::pair<timepos_t, timepos_t> extent = track->playlist ()->get_extent ();
+			session->maybe_update_session_range (extent.first, extent.second);
+		}
+	}
 
 	ExportWindow* w = new ExportWindow (Exporter (session).Presets (), session->snap_name (),
-	                                    session->session_directory ().export_path (), secs);
+	                                    session->session_directory ().export_path (),
+	                                    Ranges (session), session->nominal_sample_rate ());
 	sWindow = BMessenger (w);
 	w->Show ();
 }

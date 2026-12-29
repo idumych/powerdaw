@@ -12,6 +12,9 @@
 
 namespace ARDOUR { class PluginInfo; class PluginInsert; class Processor; class Route; }
 
+/* the synth that sounds without any setup */
+static const char* const kReasonableSynth = "https://community.ardour.org/node/7596";
+
 class BButton;
 class BPopUpMenu;
 class ProcessorListView;

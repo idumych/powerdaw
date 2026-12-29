@@ -7,6 +7,7 @@
 #include "clipboard.h"
 #include "fades.h"
 #include "import.h"
+#include "midi_files.h"
 #include "routing.h"
 #include "markers.h"
 #include "midi.h"
@@ -14,6 +15,8 @@
 #include "snap.h"
 #include "recording.h"
 #include "takes.h"
+#include "plugins.h"
+#include "session_save.h"
 #include "tempo.h"
 #include "windows.h"
 
@@ -74,6 +77,8 @@ enum {
 	kMsgAddMidi    = 'Amid',
 	kMsgAddRegion  = 'Areg',
 	kMsgPianoRoll  = 'Eprl',
+	kMsgExportMidiRegion = 'Emrg',
+	kMsgExportMidiTrack  = 'Emtr',
 	kMsgTrackRec   = 'Krec',
 	kMsgTrackMute  = 'Kmut',
 	kMsgTrackSolo  = 'Ksol',
@@ -810,9 +815,6 @@ public:
 			BPoint                 where = ConvertFromScreen (msg->DropPoint ());
 			int                    row   = where.y < kRulerHeight ? -1 : RowAt (where.y);
 			std::shared_ptr<Track> to    = row < 0 ? NULL : std::dynamic_pointer_cast<Track> (_routes[row]);
-			if (to && to->data_type () != DataType::AUDIO) {
-				to.reset ();
-			}
 			samplepos_t      at      = Snapped (Sample (where.x));
 			ARDOUR::Session* session = _session;
 			BMessage         refs (*msg);
@@ -1015,7 +1017,6 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	: BWindow (BRect (60, 60, 1100, 640), "PowerDAW", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 	, _session (session)
 	, _runner (NULL)
-	, _was_dirty (false)
 	, _region_signature (0)
 {
 	BMenuBar* bar  = new BMenuBar ("menu");
@@ -1025,8 +1026,12 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Close", kMsgCloseSession, 'W', 0, be_app));
 	file->AddItem (Item ("Save", kMsgSave, 'S', 0, be_app));
-	file->AddItem (Item ("Import audio…", kMsgShowImport, 'I', 0, be_app));
+	AddSaveItems (file, _session);
+	file->AddSeparatorItem ();
+	file->AddItem (Item ("Import…", kMsgShowImport, 'I', 0, be_app));
 	file->AddItem (Item ("Export…", kMsgShowExport, 'E', 0, be_app));
+	file->AddItem (Item ("Export MIDI region…", kMsgExportMidiRegion));
+	file->AddItem (Item ("Export MIDI track…", kMsgExportMidiTrack));
 	file->AddSeparatorItem ();
 	file->AddItem (Item ("Settings…", kMsgShowSettings, ',', 0, be_app));
 	file->AddSeparatorItem ();
@@ -1180,9 +1185,14 @@ void
 EditorWindow::UpdateTitle ()
 {
 	BString title;
-	title.SetToFormat ("%s%s - PowerDAW", _session->dirty () ? "*" : "", _session->name ().c_str ());
-	SetTitle (title);
-	_was_dirty = _session->dirty ();
+	title << (_session->dirty () ? "*" : "") << _session->name ().c_str ();
+	if (_session->snap_name () != _session->name ()) {
+		title << ": " << _session->snap_name ().c_str ();
+	}
+	title << " - PowerDAW";
+	if (title != Title ()) {
+		SetTitle (title);
+	}
 }
 
 void
@@ -1305,9 +1315,7 @@ EditorWindow::Pulse ()
 	}
 	_timeline->MovePlayhead ();
 
-	if (_session->dirty () != _was_dirty) {
-		UpdateTitle ();
-	}
+	UpdateTitle ();
 }
 
 bool
@@ -1553,6 +1561,26 @@ EditorWindow::MessageReceived (BMessage* msg)
 			if (to) {
 				RunInApp ([session, to] { CreateMidiRegion (session, to, session->audible_sample ()); });
 			}
+			break;
+		}
+
+		case kMsgExportMidiRegion: {
+			std::shared_ptr<Region> reg = _timeline->Selected ();
+			if (!reg || reg->data_type () != DataType::MIDI) {
+				Warn ("Select a MIDI region first.");
+				break;
+			}
+			RunInApp ([reg] { ShowExportMidi (NULL, reg); });
+			break;
+		}
+
+		case kMsgExportMidiTrack: { // the one last clicked, else the first
+			std::shared_ptr<Track> from = _timeline->MidiTrackToEdit ();
+			if (!from) {
+				Warn ("The session has no MIDI track.");
+				break;
+			}
+			RunInApp ([from] { ShowExportMidi (from, NULL); });
 			break;
 		}
 

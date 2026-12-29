@@ -10,6 +10,9 @@
 #include "midi.h"
 #include "plugins.h"
 #include "recording.h"
+#include "midi_files.h"
+#include "session_load.h"
+#include "session_save.h"
 #include "export_window.h"
 #include "windows.h"
 
@@ -282,6 +285,8 @@ App::ReadyToRun ()
 	log_receiver.listen_to (PBD::fatal);
 
 	AudioEngine::create ();
+	ConnectLoading ();
+	StartAutosave ();
 	/* peak files (waveforms) are only written when the front end asks, as the GTK one does */
 	AudioFileSource::set_build_peakfiles (true);
 	AudioFileSource::set_build_missing_peakfiles (true);
@@ -399,7 +404,7 @@ App::OpenSession (const std::string& path)
 	if (state.empty ()) {
 		state = PBD::basename_nosuffix (folder);
 		/* the snapshot needn't be named after its folder: take the only one there */
-		if (!Glib::file_test (Glib::build_filename (folder, state + statefile_suffix), Glib::FILE_TEST_EXISTS)) {
+		if (Glib::file_test (folder, Glib::FILE_TEST_IS_DIR) && !Glib::file_test (Glib::build_filename (folder, state + statefile_suffix), Glib::FILE_TEST_EXISTS)) {
 			std::vector<std::string> found;
 			Glib::Dir dir (folder);
 			for (auto const& n : dir) {
@@ -427,6 +432,7 @@ App::OpenSession (const std::string& path)
 		return;
 	}
 	ARDOUR::Session* s = NULL;
+	BeforeLoading (folder);
 	try {
 		s = new ARDOUR::Session (*AudioEngine::instance (), folder, state);
 	} catch (std::exception& e) {
@@ -441,6 +447,7 @@ App::OpenSession (const std::string& path)
 	}
 	s->restore_history (""); // the engine saves it with the session, but leaves loading it to the front end
 	SessionReady (s, folder);
+	AfterLoading (s, version);
 }
 
 void
@@ -498,6 +505,13 @@ App::SessionReady (ARDOUR::Session* s, const std::string& folder)
 	Broadcast (kMsgSessionChanged);
 }
 
+void
+App::SessionMoved (const std::string& folder)
+{
+	_session_folder = folder;
+	AddRecent (folder);
+}
+
 bool
 App::CloseSession (bool ask)
 {
@@ -517,8 +531,8 @@ App::CloseSession (bool ask)
 		if (choice == 0) {
 			return false;
 		}
-		if (choice == 2) {
-			_session->save_state ("");
+		if (choice == 2 && !SaveSession (_session)) {
+			return false;
 		}
 	}
 	/* the windows read the session: close them before it goes, keeping their frames */
@@ -676,7 +690,19 @@ App::MessageReceived (BMessage* msg)
 
 		case kMsgSave:
 			if (_session) {
-				_session->save_state ("");
+				SaveSession (_session);
+			}
+			break;
+
+		case kMsgShowSaveAs:
+			if (_session) {
+				ShowSaveAs (_session);
+			}
+			break;
+
+		case kMsgSaveAs:
+			if (_session) {
+				SaveAs (_session, msg);
 			}
 			break;
 
@@ -706,6 +732,16 @@ App::MessageReceived (BMessage* msg)
 			if (_session) {
 				ImportRefs (_session, msg, NULL, _session->audible_sample ());
 			}
+			break;
+
+		case kMsgAutosave:
+			if (_session) {
+				Autosave (_session);
+			}
+			break;
+
+		case kMsgSaveMidi:
+			ExportMidi (msg);
 			break;
 
 		case kMsgWindowClosed: {

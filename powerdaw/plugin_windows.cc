@@ -70,7 +70,6 @@ enum {
 	kMsgConfirmed    = 'Gpcf', // "name", "which"
 };
 
-static const char* kReasonableSynth = "https://community.ardour.org/node/7596";
 
 /* open windows, only used on the app thread; a plugin's window is found by its insert */
 static std::vector<BMessenger>                   other_windows;

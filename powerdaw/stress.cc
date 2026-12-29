@@ -19,18 +19,24 @@
 #include "fades.h"
 #include "markers.h"
 #include "groups.h"
+#include "import.h"
 #include "midi.h"
+#include "midi_files.h"
 #include "plugins.h"
 #include "recording.h"
 #include "routing.h"
 #include "snap.h"
 #include "takes.h"
 #include "sidechain.h"
+#include "session_load.h"
+#include "session_save.h"
 #include "tempo.h"
 #include "undo.h"
 #include "vca.h"
 #include "windows.h"
 
+#include <Directory.h>
+#include <Entry.h>
 #include <ListView.h>
 #include <StringView.h>
 #include <OS.h>
@@ -578,6 +584,46 @@ PlayLoop (bool on)
 	}
 }
 
+static const char* const kFiles = "/tmp/stress-files"; // copies of the session, and MIDI files
+
+static void
+SaveCopy ()
+{
+	static int copies;
+	entry_ref  folder;
+	get_ref_for_path (kFiles, &folder);
+	BMessage to (kMsgSaveAs);
+	to.AddRef ("directory", &folder);
+	to.AddString ("name", ("copy" + std::to_string (++copies)).c_str ());
+	App::Get ()->MessageReceived (&to);
+}
+
+/* a region or a whole track, into one of a few files */
+static void
+ExportMidiFile ()
+{
+	TrackPtr                track;
+	std::shared_ptr<Region> region;
+	if (PickRegion (track, region, true)) {
+		WriteMidiFile (track, Chance (50) ? region : NULL, std::string (kFiles) + "/" + std::to_string (Random (4)) + ".mid");
+	}
+}
+
+/* some of those files, onto a track or new ones */
+static void
+ImportMidiFiles ()
+{
+	BMessage refs;
+	for (int i = 0; i < 4; ++i) {
+		entry_ref ref;
+		BEntry    entry ((std::string (kFiles) + "/" + std::to_string (i) + ".mid").c_str ());
+		if (Chance (50) && entry.Exists () && entry.GetRef (&ref) == B_OK) {
+			refs.AddRef ("refs", &ref);
+		}
+	}
+	ImportRefs (TheSession (), &refs, std::dynamic_pointer_cast<Track> (Pick (Routes (IsMidi))), Fraction () * 4 * TheSession ()->nominal_sample_rate ());
+}
+
 static void
 CloseSomeWindow ()
 {
@@ -709,6 +755,11 @@ static std::vector<Change> changes = {
 	{ "loop", 3, [] { PlayLoop (Chance (80)); } },
 	{ "stop or play", 2, [] { IsRolling (TheSession ()) ? TheSession ()->request_stop () : TheSession ()->request_roll (TRS_UI); } },
 	{ "save", 1, [] { TheSession ()->save_state (""); } },
+	{ "autosave", 3, [] { Autosave (TheSession ()); } },
+	{ "save snapshot", 1, [] { TheSession ()->save_state ("snapshot " + std::to_string (Random (3))); } },
+	{ "save as", 1, SaveCopy },
+	{ "export MIDI", 4, ExportMidiFile },
+	{ "import MIDI", 3, ImportMidiFiles },
 };
 
 /* ---- running ------------------------------------------------------------------- */
@@ -807,7 +858,8 @@ Drive (void*)
 		c.weight = wanted ? c.weight : 0;
 		total += c.weight;
 	}
-	const std::string folder = TheSession ()->path ();
+	system ((std::string ("rm -rf ") + kFiles).c_str ());
+	create_directory (kFiles, 0755);
 	bigtime_t         began  = system_time ();
 	bigtime_t         slowest_open = 0, slowest_close = 0;
 
@@ -844,6 +896,9 @@ Drive (void*)
 			c->total += took;
 			c->longest = std::max (c->longest, took);
 		}
+		while (Importing ()) { // or the session can't be closed
+			snooze (50000);
+		}
 		/* whatever happened, it must still play */
 		samplepos_t at = 0;
 		Do ("play on", [] {
@@ -863,6 +918,7 @@ Drive (void*)
 			fprintf (stderr, "STRESS ERROR: the transport is stuck after change %d\n", change.load ());
 			++errors;
 		}
+		const std::string folder = TheSession ()->path (); // Save as moves it
 		slowest_close = std::max (slowest_close, Do ("close session", [] {
 			StopTransport (TheSession ()); // ends automation passes, or the app asks whether to save them
 			SaveClean ();

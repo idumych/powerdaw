@@ -27,6 +27,6 @@ for seed in $(seq $first $last); do
 		sed -f $log.sed $log > $log.new && mv $log.new $log
 	done
 	rm -f $log.names $log.sed
-	cp ~/stress-session/*.ardour ~/stress-runs/$seed.ardour
+	cp "$(ls -t ~/stress-session/*.ardour | head -n 1)" ~/stress-runs/$seed.ardour # there are snapshots
 	grep "^STRESS DONE" $log || echo "STRESS FAILED seed $seed, exit code $code: $(grep "^STRESS [CH]" $log | tail -n 1)"
 done

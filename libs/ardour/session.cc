@@ -675,10 +675,12 @@ void
 Session::destroy ()
 {
 	/* if we got to here, leaving pending state around
-	 * is a mistake.
+	 * is a mistake, unless that is what could not be loaded.
 	 */
 
-	remove_pending_capture_state ();
+	if (!loading ()) {
+		remove_pending_capture_state ();
+	}
 
 	Analyser::flush ();
 
