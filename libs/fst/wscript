@@ -29,6 +29,8 @@ def build(bld):
             'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',
             ]
         obj.use = [ 'libpbd' ]
+        if sys.platform.startswith('haiku'):
+            obj.linkflags.append('-Wl,-rpath,$ORIGIN')
         obj.uselib = 'GLIBMM GIOMM DL UUID ARCHIVE CURL XML'
 
         if bld.is_defined('HAVE_USB'):

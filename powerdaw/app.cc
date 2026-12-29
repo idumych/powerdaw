@@ -372,8 +372,10 @@ App::StartEngine (uint32 rate)
 	static bool plugins_listed = false;
 	if (!plugins_listed) {
 		/* a GUI lists plugins itself once the engine runs. This looks through all LV2 and
-		 * LADSPA folders; only VST has a cache. The Add plugin window can do it again. */
-		PluginManager::instance ().refresh (true);
+		 * LADSPA folders. New VST3 plugins are first tried in a program of their own,
+		 * which can crash or hang without us. The Add plugin window can do it again. */
+		PluginManager::instance ().enable_scan_timeout ();
+		PluginManager::instance ().refresh (false);
 		plugins_listed = true;
 	}
 	return true;

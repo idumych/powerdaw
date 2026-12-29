@@ -5,12 +5,18 @@
  * LV2: plugins made for Renku have a user interface whose widget is a BView, not yet
  * in a window (github.com/rations/LV2-renku, ns/ui-haiku.lv2). It runs in our window's
  * thread, and only talks to the plugin through what it is given here.
+ *
+ * VST3: the view adds its own to one of ours (github.com/rations/VST3-renku). It shares
+ * the controller with the engine, which locks our window before it tells it anything.
  */
 #include "plugin_editor.h"
 #include "app.h"
 #include "automation.h"
+#include "undo.h"
 
+#include <Messenger.h>
 #include <View.h>
+#include <Window.h>
 
 #include <dlfcn.h>
 #include <lilv/lilv.h>
@@ -29,6 +35,9 @@
 #include "ardour/readonly_control.h"
 #include "ardour/session.h"
 #include "ardour/uri_map.h"
+#ifdef VST3_SUPPORT
+#include "ardour/vst3_plugin.h"
+#endif
 
 using namespace ARDOUR;
 
@@ -227,6 +236,92 @@ private:
 	std::map<uint32_t, float>   _last; // what the view knows of each control port
 };
 
+#ifdef VST3_SUPPORT
+class Vst3Editor : public PluginEditor
+{
+	class Parent : public BView
+	{
+	public:
+		Parent (std::shared_ptr<VST3Plugin> plugin)
+			: BView ("editor", 0), _plugin (plugin)
+		{
+			SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
+			Steinberg::ViewRect r;
+			if (plugin->view () && plugin->view ()->getSize (&r) == Steinberg::kResultOk) {
+				Fit (r.getWidth (), r.getHeight ());
+			}
+		}
+
+		void Fit (int w, int h) { SetExplicitSize (BSize (w - 1, h - 1)); }
+
+		void AttachedToWindow () override
+		{
+			BMessenger window (Window ());
+			_plugin->set_view_lock ([window] () -> std::shared_ptr<void> {
+				BLooper* looper = NULL;
+				window.Target (&looper);
+				if (!window.LockTarget ()) {
+					return NULL; // it's gone, and the view with it
+				}
+				return std::shared_ptr<void> (looper, [] (void* l) { static_cast<BLooper*> (l)->Unlock (); });
+			});
+			if (_plugin->view ()->attached (this, Steinberg::kPlatformTypeHaikuBView) != Steinberg::kResultOk) {
+				PBD::error << "The plugin's controls cannot be shown: " << _plugin->name () << endmsg;
+			}
+		}
+
+	private:
+		std::shared_ptr<VST3Plugin> _plugin;
+	};
+
+public:
+	Vst3Editor (std::shared_ptr<PluginInsert> insert, std::shared_ptr<VST3Plugin> plugin)
+		: PluginEditor (insert), _plugin (plugin), _parent (new Parent (plugin))
+	{
+		/* these come in the window's thread, from the view. The engine itself knows of
+		 * the values and holds; the steps to undo are ours.
+		 * shortcut: a hold in Touch mode while stopped adds a point that can't be undone,
+		 * see StartTouch in automation.cc */
+		plugin->OnResizeView.connect_same_thread (_connections, [this] (int w, int h) {
+			_parent->Fit (w, h);
+			if (_parent->Window ()) {
+				_parent->Window ()->PostMessage (kMsgEditorResized);
+			}
+		});
+		plugin->StartTouch.connect_same_thread (_connections, [this] (uint32_t parameter) {
+			if (std::shared_ptr<AutomationControl> c = Control (_insert.lock (), parameter)) {
+				_steps[parameter] = std::make_shared<ControlStep> (c);
+			}
+		});
+		plugin->EndTouch.connect_same_thread (_connections, [this] (uint32_t parameter) {
+			if (std::shared_ptr<ControlStep> step = _steps[parameter]) {
+				_steps.erase (parameter);
+				RunInApp ([step] {
+					if (App::Get ()->Session ()) {
+						step->Done ();
+					}
+				});
+			}
+		});
+	}
+
+	~Vst3Editor ()
+	{
+		_connections.drop_connections ();
+		_plugin->close_view ();
+	}
+
+	BView* View () override { return _parent; }
+	void   Tick () override { _plugin->update_contoller_param (); }
+
+private:
+	std::shared_ptr<VST3Plugin>                      _plugin; // it can't go before its view
+	Parent*                                          _parent;
+	std::map<uint32_t, std::shared_ptr<ControlStep>> _steps;  // of the parameters held
+	PBD::ScopedConnectionList                        _connections;
+};
+#endif
+
 std::unique_ptr<PluginEditor>
 PluginEditor::New (std::shared_ptr<PluginInsert> insert)
 {
@@ -235,6 +330,12 @@ PluginEditor::New (std::shared_ptr<PluginInsert> insert)
 	if (lv2 && lv2->has_editor () && !lv2->is_external_ui ()) {
 		editor.reset (new Lv2Editor (insert, lv2));
 	}
+#ifdef VST3_SUPPORT
+	std::shared_ptr<VST3Plugin> vst3 = std::dynamic_pointer_cast<VST3Plugin> (insert->plugin ());
+	if (vst3 && vst3->has_editor ()) {
+		editor.reset (new Vst3Editor (insert, vst3));
+	}
+#endif
 	if (editor && !editor->View ()) {
 		editor.reset ();
 	}

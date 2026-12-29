@@ -358,6 +358,12 @@ VST3Plugin::view ()
 }
 
 void
+VST3Plugin::set_view_lock (std::function<std::shared_ptr<void> ()> f)
+{
+	_plug->view_lock = f;
+}
+
+void
 VST3Plugin::close_view ()
 {
 	_plug->close_view ();
@@ -1160,6 +1166,8 @@ VST3PluginInfo::preset_search_path () const
 		preset_path += Glib::build_filename (appdata, "VST3 Presets", vendor, pname);
 		preset_path += Glib::build_filename (appdata, "vst3 presets", vendor, pname);
 	}
+#elif defined __HAIKU__
+	preset_path += Glib::build_filename (Glib::get_user_config_dir (), "VST3 Presets", vendor, pname);
 #else
 	preset_path += Glib::build_filename (Glib::get_home_dir (), ".vst3", "presets", vendor, pname);
 	preset_path += Glib::build_filename ("/usr/share/vst3/presets", vendor, pname);
@@ -2180,6 +2188,7 @@ VST3PI::set_program (int pgm, int32 sample_off)
 	/* must not be called concurrently with processing */
 	int32 index;
 	_input_param_changes.addParameterData (id, index)->addPoint (sample_off, value, index);
+	std::shared_ptr<void> lock (view_lock ? view_lock () : NULL);
 	_controller->setParamNormalized (id, value);
 
 #if 0
@@ -2275,7 +2284,12 @@ float
 VST3PI::get_parameter (uint32_t p) const
 {
 	Vst::ParamID id = index_to_id (p);
+#ifdef __HAIKU__
+	/* the controller tells an open view, which only its window's thread may do: update_contoller_param */
+	if (_update_ctrl[p] && !_view) {
+#else
 	if (_update_ctrl[p]) {
+#endif
 		_update_ctrl[p] = false;
 
 		FUnknownPtr<Vst::IEditControllerHostEditing> host_editing (_controller);
@@ -2748,6 +2762,7 @@ VST3PI::load_state (RAMStream& stream)
 		return false;
 	}
 
+	std::shared_ptr<void> lock (view_lock ? view_lock () : NULL);
 	PBD::Unwinder<bool> uw (_is_loading_state, true);
 	bool was_active = _is_processing;
 
@@ -3474,6 +3489,8 @@ VST3PI::has_editor () const
 		rv = kResultOk == view->isPlatformTypeSupported (kPlatformTypeHWND);
 #elif defined(__APPLE__)
 		rv = kResultOk == view->isPlatformTypeSupported (kPlatformTypeNSView);
+#elif defined __HAIKU__
+		rv = kResultOk == view->isPlatformTypeSupported (kPlatformTypeHaikuBView);
 #else
 		rv = kResultOk == view->isPlatformTypeSupported (kPlatformTypeX11EmbedWindowID);
 #endif

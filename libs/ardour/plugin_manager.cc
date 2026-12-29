@@ -123,6 +123,9 @@
 
 #ifdef VST3_SUPPORT
 #include "ardour/vst3_module.h"
+#ifdef __HAIKU__
+#include <FindDirectory.h>
+#endif
 #include "ardour/vst3_plugin.h"
 #include "ardour/vst3_scan.h"
 #endif
@@ -2061,6 +2064,17 @@ PluginManager::vst3_refresh (bool cache_only)
 #elif defined PLATFORM_WINDOWS
 	std::string prog = PBD::get_win_special_folder_path (CSIDL_PROGRAM_FILES);
 	vst3_discover_from_path (Glib::build_filename (prog, "Common Files", "VST3"), cache_only);
+#elif defined __HAIKU__
+	char** paths = NULL;
+	size_t n     = 0;
+	Searchpath sp;
+	if (find_paths (B_FIND_PATH_ADD_ONS_DIRECTORY, "media/VST3", &paths, &n) == B_OK) {
+		for (size_t i = 0; i < n; ++i) {
+			sp.push_back (paths[i]);
+		}
+		free (paths);
+	}
+	vst3_discover_from_path (sp.to_string (), cache_only);
 #else
 	vst3_discover_from_path ("~/.vst3:/usr/lib64/vst3:/usr/lib/vst3:/usr/local/lib64/vst3:/usr/local/lib/vst3", cache_only);
 #endif

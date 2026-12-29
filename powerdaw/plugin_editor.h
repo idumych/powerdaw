@@ -12,6 +12,8 @@ namespace ARDOUR { class PluginInsert; }
 
 class BView;
 
+const uint32_t kMsgEditorResized = 'Gsiz'; // to the window: the view has another size
+
 /* Delete it with the window locked that has its view, before that view goes. */
 class PluginEditor
 {

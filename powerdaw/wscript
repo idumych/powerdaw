@@ -54,7 +54,7 @@ def build(bld):
     obj.cxxflags     = [ '-fvisibility=default' ]
     obj.source       = sources
     obj.target       = 'PowerDAW'
-    obj.includes     = ['.', '../libs', '/boot/system/develop/headers/private/interface'] # ColumnListView.h
+    obj.includes     = ['.', '../libs', '../libs/vst3', '/boot/system/develop/headers/private/interface'] # ColumnListView.h
     obj.use          = [ 'libpbd', 'libardour', 'libardour_cp', 'libtemporal', 'libmidipp' ]
     obj.defines      = [
         'VERSIONSTRING="' + bld.env['VERSION'] + '"',
@@ -64,6 +64,8 @@ def build(bld):
         'PACKAGE="ardour' + bld.env['MAJOR'] + '"', # value_as_string.h prints "on" and "off" in libardour's words
         'POWERDAW_DLLDIR="' + os.path.normpath(bld.env['DLLDIR']) + '"',
         ]
+    if bld.is_defined('VST3_SUPPORT'):
+        obj.defines += [ 'VST3_SUPPORT' ]
     obj.uselib       = 'UUID FLAC GLIBMM GIOMM GTHREAD OGG CURL XML'
     obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
     if bld.is_defined('HAVE_USB'):

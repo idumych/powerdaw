@@ -273,6 +273,14 @@ discover_vst3 (std::shared_ptr<ARDOUR::VST3PluginModule> m, std::vector<ARDOUR::
 				count_all_count_channels (nfo, component, verbose, true);
 			}
 
+			/* required before setActive (), some plugins crash without */
+			Vst::ProcessSetup setup;
+			setup.processMode        = Vst::kRealtime;
+			setup.symbolicSampleSize = Vst::kSample32;
+			setup.maxSamplesPerBlock = 1024;
+			setup.sampleRate         = 48000;
+			processor->setupProcessing (setup);
+
 			component->setActive (true);
 			component->setActive (false);
 
@@ -307,6 +315,14 @@ static std::string vst3_bindir () {
 		}
 	}
 	return _vst3_bindir;
+#elif defined __HAIKU__
+# if defined __x86_64__
+	return "x86_64-haiku";
+# elif defined __aarch64__
+	return "arm64-haiku";
+# else
+	return "BePC-haiku";
+# endif
 #else // Linux
 # if defined __x86_64__ || defined _M_X64
 	return "x86_64-linux";

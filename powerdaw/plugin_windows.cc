@@ -84,7 +84,7 @@ KnownPlugins (bool instruments_only)
 {
 	PluginManager&             manager = PluginManager::instance ();
 	std::vector<PluginInfoPtr> out;
-	for (PluginInfoList const* list : { &manager.lv2_plugin_info (), &manager.ladspa_plugin_info () }) {
+	for (PluginInfoList const* list : { &manager.lv2_plugin_info (), &manager.vst3_plugin_info (), &manager.ladspa_plugin_info () }) {
 		for (PluginInfoPtr const& p : *list) {
 			PluginManager::PluginStatusType status = manager.get_status (p);
 			if (p->is_internal () || status == PluginManager::Hidden || status == PluginManager::Concealed
@@ -231,7 +231,8 @@ public:
 				_rescan->SetEnabled (false);
 				BMessenger me (this);
 				RunInApp ([me] {
-					PluginManager::instance ().refresh (true);
+					PluginManager::instance ().clear_vst3_blacklist (); // those that failed get another try
+					PluginManager::instance ().refresh (false);
 					me.SendMessage (kMsgRescanned);
 				});
 				break;
@@ -533,6 +534,10 @@ public:
 				if (row) {
 					SetParameter (*row, msg);
 				}
+				break;
+
+			case kMsgEditorResized:
+				FitSize ();
 				break;
 
 			case kMsgAll:

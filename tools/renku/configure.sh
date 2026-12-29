@@ -11,5 +11,5 @@ sed 's|/packages/raptor-[^ ]*/develop/headers/raptor2|/boot/system/develop/heade
 	"$(pkg-config --variable=pcfiledir lrdf)/lrdf.pc" > "$fix/lrdf.pc"
 sed 's/ -ldl//' "$(pkg-config --variable=pcfiledir vamp-hostsdk)/vamp-hostsdk.pc" > "$fix/vamp-hostsdk.pc"
 PKG_CONFIG_PATH="$PWD/$fix${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" exec python3 ./waf configure \
-	--no-gui --with-backends="${BACKENDS:-dummy,mediakit}" --no-nls --no-lxvst --no-vst3 --no-phone-home \
+	--no-gui --with-backends="${BACKENDS:-dummy,mediakit}" --no-nls --no-lxvst --no-phone-home \
 	--prefix=/boot/home/config/non-packaged "$@"

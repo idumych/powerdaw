@@ -79,6 +79,10 @@ const FIDString kPlatformTypeUIView = "UIView"; ///< UIView pointer. (iOS)
  * See https://standards.freedesktop.org/xembed-spec/xembed-spec-latest.html */
 const FIDString kPlatformTypeX11EmbedWindowID = "X11EmbedWindowID"; ///< X11 Window ID. (X11)
 
+/** The parent parameter in IPlugView::attached() is a BView pointer, in a window that is locked
+ * during attached() and removed(). You should add a child view to it. (github.com/rations/VST3-renku) */
+const FIDString kPlatformTypeHaikuBView = "HaikuBView"; ///< BView pointer. (Renku OS, Haiku)
+
 /*@}*/
 //------------------------------------------------------------------------
 

@@ -99,6 +99,8 @@ public:
 	bool       has_editor () const;
 	IPlugView* view ();
 	void       close_view ();
+
+	std::function<std::shared_ptr<void> ()> view_lock;
 	void       update_contoller_param ();
 	PBD::Signal<void(int, int)> OnResizeView;
 
@@ -462,6 +464,9 @@ public:
 	Steinberg::IPlugView* view ();
 	void                  close_view ();
 	void                  update_contoller_param ();
+
+	/* what holds the lock of the window with the view, for the threads that tell the controller */
+	void set_view_lock (std::function<std::shared_ptr<void> ()>);
 
 	PBD::Signal<void(int, int)> OnResizeView;
 
