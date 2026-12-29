@@ -237,6 +237,7 @@ StartExport (BMessenger window, std::string const& preset, std::string const& na
 		SendError (window, "Stop recording before you export.");
 		return;
 	}
+	StopTransport (session); // a take that was ended while rolling on isn't in a region yet
 	std::unique_ptr<Exporter> exporter (new Exporter (session));
 	std::string error = exporter->Prepare (preset, name, folder);
 	if (!error.empty ()) {

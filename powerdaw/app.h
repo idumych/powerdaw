@@ -115,4 +115,8 @@ private:
 	std::vector<std::string> _recent;
 };
 
+/* On the app thread: stop the transport and wait until what was recorded is in regions.
+ * Exporting or closing the session before that throws the take away. */
+void StopTransport (ARDOUR::Session*);
+
 std::string SessionDisplayName (const std::string& folder);

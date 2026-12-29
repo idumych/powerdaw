@@ -35,7 +35,7 @@ mimeset -f "$PKG/$APP"
 mkdir -p "$PKG/apps" "$PKG/data/deskbar/menu/Applications" "$PKG/documentation/packages/powerdaw"
 ln -s "../$APP" "$PKG/apps/PowerDAW"
 ln -s "../../../../$APP" "$PKG/data/deskbar/menu/Applications/PowerDAW"
-cp powerdaw/README.md "$PKG/documentation/packages/powerdaw/"
+cp powerdaw/README.md powerdaw/tests/hardware.md "$PKG/documentation/packages/powerdaw/"
 cp COPYING "$PKG/documentation/packages/powerdaw/"
 
 # 3. Requires: the packages that provide the libraries the binaries need
@@ -76,6 +76,7 @@ provides		{
 	powerdaw = $VERSION
 	app:PowerDAW = $VERSION
 	cmd:powerdaw
+	cmd:powerdaw_diagnose
 }
 requires		{
 	haiku >= r1~beta6
