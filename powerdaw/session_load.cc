@@ -114,13 +114,15 @@ AfterLoading (Session* session, std::string const& version)
 	std::vector<std::string> parts;
 	if (!sMissing.empty ()) {
 		parts.push_back (List (sMissing.size () == 1 ? "This file is missing, so its regions are silent:" : "These files are missing, so their regions are silent:", sMissing)
-		                 + "\nPut them back in their place and open the session again. Saving it meanwhile does no harm.");
+		                 + (sMissing.size () == 1 ? "\nPut it back in its place" : "\nPut them back in their places")
+		                 + " and open the session again. Saving it meanwhile does no harm.");
 	}
 	const std::list<std::string> plugins = session->unknown_processors ();
 	if (!plugins.empty ()) {
 		parts.push_back (List (plugins.size () == 1 ? "This plugin isn't installed, so it does nothing:" : "These plugins aren't installed, so they do nothing:",
 		                       Names (plugins.begin (), plugins.end ()))
-		                 + "\nTheir settings are kept in the session. Install them and open it again.");
+		                 + (plugins.size () == 1 ? "\nIts settings are kept in the session. Install it" : "\nTheir settings are kept in the session. Install them")
+		                 + " and open the session again.");
 	}
 	for (auto const& copy : Copies (session->path ())) {
 		if (sCopies.count (copy) == 0) {

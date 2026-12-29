@@ -96,9 +96,10 @@ RegionLabel (RegionPtr const& reg)
 {
 	std::string name = reg->name ();
 	float       gain = GainOf (reg);
-	if (gain != 1) {
+	float       dB   = accurate_coefficient_to_dB (fabsf (gain));
+	if (!(fabsf (dB) < 0.05)) { // else it would say 0.0
 		char text[32];
-		snprintf (text, sizeof (text), " (%+.1f dB)", accurate_coefficient_to_dB (fabsf (gain)));
+		snprintf (text, sizeof (text), " (%+.1f dB)", dB);
 		name += text;
 	}
 	return name;
