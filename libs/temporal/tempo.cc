@@ -1557,6 +1557,16 @@ TempoMap::set_tempo (Tempo const & t, BBT_Argument const & bbt)
 	return set_tempo (t, timepos_t (quarters_at (bbt)));
 }
 
+/* The nearest beat of a meter, counted from where it begins. TempoMetric::round_to_beat ()
+ * counts from zero, which is half a beat off after an odd number of eighths, e.g. in 4/4
+ * after a bar of 7/8.
+ */
+static Beats
+round_to_beat_of (MeterPoint const & m, Beats const & b)
+{
+	return m.beats() + m.round_to_beat (b - m.beats());
+}
+
 TempoPoint &
 TempoMap::set_tempo (Tempo const & t, timepos_t const & time)
 {
@@ -1568,7 +1578,7 @@ TempoMap::set_tempo (Tempo const & t, timepos_t const & time)
 
 		/* tempo changes are required to be on-beat */
 
-		Beats on_beat = metric_at (time.beats(), false).round_to_beat (time.beats());
+		Beats on_beat = round_to_beat_of (metric_at (time.beats(), false).meter(), time.beats());
 		superclock_t sc;
 		BBT_Time bbt;
 
@@ -1594,7 +1604,7 @@ TempoMap::set_tempo (Tempo const & t, timepos_t const & time)
 
 		/* tempo changes must be on beat */
 
-		beats = tm.round_to_beat (tm.quarters_at_superclock (sc));
+		beats = round_to_beat_of (tm.meter(), tm.quarters_at_superclock (sc));
 		bbt = tm.bbt_at (beats);
 
 		/* recompute superclock position of rounded beat */

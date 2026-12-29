@@ -17,9 +17,11 @@
 #include "app.h"
 #include "automation.h"
 #include "fades.h"
+#include "markers.h"
 #include "midi.h"
 #include "plugins.h"
 #include "routing.h"
+#include "snap.h"
 #include "tempo.h"
 #include "undo.h"
 #include "windows.h"
@@ -571,6 +573,28 @@ static std::vector<Change> changes = {
 	{ "paste", 6, [] { TellEditor ('Epst'); } },
 	{ "duplicate", 5, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Edup', r); } },
 	{ "tempo", 3, [] { SetTempo (TheSession (), 0, 60 + Random (120), 2 + Random (6), Chance (30) ? 8 : 4); } },
+	{ "tempo change", 4, [] {
+		std::vector<TempoChange> there = TempoChanges ();
+		TempoChange const&       c     = there[Random (there.size ())];
+		if (there.size () > 6 || Chance (30)) {
+			RemoveTempoChange (TheSession (), c.at);
+		} else {
+			Beats at = Chance (30) ? c.at : BarAt (Beats::beats (Random (60))).from;
+			SetTempoChange (TheSession (), at, 60 + Random (120), 2 + Random (6), Chance (30) ? 8 : 4);
+		}
+	} },
+	{ "marker", 6, [] {
+		std::vector<Marker> there = Markers ();
+		const samplepos_t   at    = Fraction () * 20 * TheSession ()->nominal_sample_rate ();
+		const std::string   id    = there.empty () ? "" : there[Random (there.size ())].id;
+		switch (there.empty () ? 0 : Random (4)) {
+			case 0: AddMarker (TheSession (), at); break;
+			case 1: MoveMarker (TheSession (), id, at); break;
+			case 2: RenameMarker (TheSession (), id, "M" + std::to_string (Random (30))); break;
+			case 3: DeleteMarker (TheSession (), id); break;
+		}
+	} },
+	{ "go to marker", 2, [] { TellEditor (Chance (50) ? 'Tmkp' : 'Tmkn'); } },
 	{ "metronome", 2, [] { TellEditor ('Tmet'); } },
 	{ "fade", 6, EditFade },
 	{ "split region", 4, [] { TrackPtr t; std::shared_ptr<Region> r; if (PickRegion (t, r)) TellEditor ('Espl', r); } },

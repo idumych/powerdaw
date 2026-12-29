@@ -71,27 +71,6 @@ public:
 	virtual ~SessionWindow () {}
 };
 
-/* ---- menus ---------------------------------------------------------------- */
-
-/* a menu item that calls f, on the window's or the menu's thread */
-class CallItem : public BMenuItem
-{
-public:
-	CallItem (const char* label, std::function<void ()> f) : BMenuItem (label, NULL), _f (f) {}
-
-protected:
-	status_t Invoke (BMessage*) override
-	{
-		if (IsEnabled ()) { // a pop-up menu invokes disabled items too
-			_f ();
-		}
-		return B_OK;
-	}
-
-private:
-	std::function<void ()> _f;
-};
-
 /* ---- connections ----------------------------------------------------------- */
 
 typedef std::set<std::string> PortNames;

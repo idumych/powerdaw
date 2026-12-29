@@ -5,6 +5,7 @@
 #include "app.h"
 #include "clipboard.h"
 #include "import.h"
+#include "markers.h"
 #include "routing.h"
 #include "midi.h"
 #include "plugins.h"
@@ -484,6 +485,7 @@ App::SessionReady (ARDOUR::Session* s, const std::string& folder)
 	_session_folder = folder;
 	AutomationWatch::instance ().set_session (s); // records in Write and Touch; lets go of the session itself
 	AddRecent (folder);
+	WatchMarkers (s);
 
 	/* the windows notice added and removed tracks themselves (their pulse) */
 
@@ -537,6 +539,7 @@ App::CloseSession (bool ask)
 	SaveSettings ();
 
 	_session_connections.drop_connections ();
+	WatchMarkers (NULL);
 	ClearClipboard ();
 	delete _session;
 	_session = NULL;
