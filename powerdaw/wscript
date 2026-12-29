@@ -19,6 +19,7 @@ sources = [
         'mixer_window.cc',
         'routing.cc',
         'tempo.cc',
+        'sidechain.cc',
         'undo.cc',
         'vca.cc',
         'piano_roll.cc',

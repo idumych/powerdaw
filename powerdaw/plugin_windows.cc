@@ -6,6 +6,7 @@
 #include "automation.h"
 #include "plugins.h"
 #include "scrolled_view.h"
+#include "sidechain.h"
 #include "undo.h"
 #include "windows.h"
 
@@ -17,6 +18,7 @@
 #include <Entry.h>
 #include <FilePanel.h>
 #include <GridLayout.h>
+#include <GroupView.h>
 #include <LayoutBuilder.h>
 #include <MenuField.h>
 #include <MenuItem.h>
@@ -445,6 +447,12 @@ public:
 			.End ()
 			.Add (new BSeparatorView (B_HORIZONTAL))
 			.Add (scroll);
+		if (BView* side_chain = NewSideChainView (route, insert)) {
+			BGroupView* row = new BGroupView (B_HORIZONTAL);
+			row->GroupLayout ()->SetInsets (B_USE_WINDOW_INSETS, 0, B_USE_WINDOW_INSETS, B_USE_SMALL_INSETS);
+			row->AddChild (side_chain);
+			GetLayout ()->AddView (1, row); // under the presets
+		}
 		/* the scroll view asks for its least height only */
 		BSize least = GetLayout ()->MinSize ();
 		ResizeTo (std::max (want.width + B_V_SCROLL_BAR_WIDTH, std::max (least.width, 440.f)),

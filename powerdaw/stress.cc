@@ -21,6 +21,7 @@
 #include "midi.h"
 #include "plugins.h"
 #include "routing.h"
+#include "sidechain.h"
 #include "tempo.h"
 #include "undo.h"
 #include "vca.h"
@@ -314,7 +315,8 @@ TellEditor (uint32 what, std::shared_ptr<Region> select = NULL)
 		editor->PostMessage (&msg);
 	}
 	BMessage msg (what);
-	msg.AddInt32 ("index", Random (SortedRoutes (TheSession (), false).size ()));
+	msg.AddInt32 ("index", Random (SortedRoutes (TheSession (), true).size ()));
+	msg.AddInt32 ("lane", Random (3));
 	editor->PostMessage (&msg);
 }
 
@@ -436,6 +438,32 @@ AddPlugin ()
 }
 
 /* a copy of one of the regions, on some track of its type */
+static void
+SetSideChainOfSome ()
+{
+	std::vector<std::pair<RoutePtr, std::shared_ptr<PluginInsert> > > all;
+	for (RoutePtr const& r : Routes ()) {
+		r->foreach_processor ([&] (std::weak_ptr<Processor> w) {
+			auto insert = std::dynamic_pointer_cast<PluginInsert> (w.lock ());
+			if (insert && insert->sidechain_input_pins ().n_audio () > 0) {
+				all.push_back (std::make_pair (r, insert));
+			}
+		});
+	}
+	if (all.empty ()) { // few plugins have one
+		RoutePtr r = Pick (Routes ());
+		for (auto const& info : KnownPlugins (false)) {
+			if (r && info->name == "ACE Compressor") {
+				AddPluginStep (r, std::make_shared<PluginInsert> (*TheSession (), *r, info->load (*TheSession ())));
+				return;
+			}
+		}
+		return;
+	}
+	auto to = Pick (all);
+	SideChainStep (to.first, to.second, Chance (20) ? NULL : Pick (SideChainSources (to.first)));
+}
+
 static void
 CopyRegion ()
 {
@@ -593,6 +621,7 @@ static std::vector<Change> changes = {
 	{ "group", 8, EditGroup },
 	{ "VCA", 14, EditVca },
 	{ "add plugin", 10, AddPlugin },
+	{ "side chain", 8, SetSideChainOfSome },
 	{ "list: open plugin", 4, [] { TellPluginList ('Popn'); } },
 	{ "list: bypass plugin", 4, [] { TellPluginList ('Pbyp'); } },
 	{ "list: move plugin up", 3, [] { TellPluginList ('Pmup'); } },
@@ -602,6 +631,8 @@ static std::vector<Change> changes = {
 	{ "control", 8, [] { auto c = PickControl (); if (c) SetAutomated (c, Within (c)); } },
 	{ "solo", 2, [] { if (RoutePtr r = Pick (Routes ())) r->solo_control ()->set_value (Chance (20), PBD::Controllable::NoGroup); } },
 	{ "automation lane", 4, [] { TellEditor ('Klan'); } },
+	{ "add lane", 4, [] { TellEditor ('Klad'); } },
+	{ "hide lane", 2, [] { TellEditor ('Klrm'); } },
 	{ "automation point", 8, EditAutomation },
 	{ "automation mode", 5, [] {
 		auto            c        = PickControl ();

@@ -120,6 +120,22 @@ Assign (RoutePtr route, Assignment const& to)
 	gain->use_saved_master_ratios ();
 }
 
+/* The track stays as loud as it is, with its automation. */
+static void
+Leave (RoutePtr route, VcaPtr vca)
+{
+	std::shared_ptr<GainControl>   gain       = route->gain_control ();
+	const std::shared_ptr<XMLNode> automation (&gain->alist ()->get_state ());
+	const double                   was        = gain->get_masters_value ();
+	Unassign (route, vca);
+	const double is = gain->get_masters_value ();
+	gain->alist ()->set_state (*automation, PBD::Stateful::current_state_version);
+	if (is > 0 && was != is && !gain->alist ()->empty ()) {
+		const double most = gain->upper ();
+		gain->alist ()->y_transform ([=] (double v) { return std::min (most, v * was / is); });
+	}
+}
+
 void
 AssignVcaStep (RoutePtr route, VcaPtr vca, bool on)
 {
@@ -131,15 +147,7 @@ AssignVcaStep (RoutePtr route, VcaPtr vca, bool on)
 	if (on) {
 		route->assign (vca);
 	} else {
-		std::shared_ptr<GainControl> gain = route->gain_control ();
-		const double                 was  = gain->get_masters_value ();
-		Unassign (route, vca);
-		const double is = gain->get_masters_value ();
-		gain->alist ()->set_state (*before.automation, PBD::Stateful::current_state_version);
-		if (is > 0 && was != is && !gain->alist ()->empty ()) {
-			const double most = gain->upper ();
-			gain->alist ()->y_transform ([=] (double v) { return std::min (most, v * was / is); });
-		}
+		Leave (route, vca);
 	}
 	const Assignment     after = Assigned (route);
 	std::weak_ptr<Route> w     = route;
@@ -168,6 +176,12 @@ void
 RemoveVca (VcaPtr vca)
 {
 	/* the tracks keep their level; its undo steps go */
+	for (RoutePtr const& r : SortedRoutes (&vca->session (), true)) {
+		const std::vector<VcaPtr> of = VcasOf (r);
+		if (std::find (of.begin (), of.end (), vca) != of.end ()) {
+			Leave (r, vca);
+		}
+	}
 	removed.push_back (vca);
 	vca->session ().vca_manager ().remove_vca (vca);
 }

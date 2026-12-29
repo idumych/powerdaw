@@ -11,6 +11,7 @@
 #include "app.h"
 #include "plugins.h"
 #include "routing.h"
+#include "sidechain.h"
 
 #include <algorithm>
 #include <functional>
@@ -200,15 +201,12 @@ public:
 		if (!route || !route->processor_by_id (_insert->id ())) {
 			return 0;
 		}
-		const Order                                                  order = VisibleIDs (route);
-		std::vector<std::pair<uint32_t, std::vector<std::string> > > side_chain;
-		for (uint32_t n = 0; n < _insert->sidechain_input_ports ().n_total (); ++n) {
-			std::vector<std::string> from;
-			_insert->sidechain_input ()->nth (n)->get_connections (from);
-			side_chain.push_back (std::make_pair (n, from));
-		}
+		const Order     order      = VisibleIDs (route);
+		const SideChainInput side_chain = SideChainOf (_insert);
+		SetSideChain (_insert, SideChainInput ()); // or the engine removes the sends some time later
 		int rv = route->remove_processor (_insert, NULL, true, true);
 		if (rv != 0) {
+			SetSideChain (_insert, side_chain);
 			return rv;
 		}
 		_order      = order;
@@ -237,11 +235,7 @@ public:
 		if (route->add_processor (_insert, Next (route, _insert->id (), _order), NULL, false) != 0) { // bypassed if it was
 			return false;
 		}
-		for (auto const& port : _side_chain) {
-			for (std::string const& from : port.second) {
-				_insert->sidechain_input ()->connect (_insert->sidechain_input ()->nth (port.first), from);
-			}
-		}
+		SetSideChain (_insert, _side_chain);
 		for (auto const& c : _insert->controls ()) {
 			ControlPtr ac = std::dynamic_pointer_cast<AutomationControl> (c.second);
 			if (ac && ac->alist () && ac->automation_state () == Write) {
@@ -254,10 +248,10 @@ public:
 	std::string Name () const { return _insert->display_name (); }
 
 private:
-	std::weak_ptr<Route>                                         _route;
-	InsertPtr                                                    _insert;
-	Order                                                        _order; // of the track when it was removed
-	std::vector<std::pair<uint32_t, std::vector<std::string> > > _side_chain; // its connections
+	std::weak_ptr<Route> _route;
+	InsertPtr            _insert;
+	Order                _order; // of the track when it was removed
+	SideChainInput       _side_chain;
 };
 }
 

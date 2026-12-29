@@ -4,6 +4,7 @@
  */
 #include "app.h"
 #include "plugins.h"
+#include "sidechain.h"
 #include "undo.h"
 
 #include <Alert.h>
@@ -92,7 +93,7 @@ class ProcessorItem : public BStringItem
 {
 public:
 	ProcessorItem (ProcessorPtr p)
-		: BStringItem (p->display_name ().c_str ())
+		: BStringItem (Label (p).c_str ())
 		, processor (p)
 		, key (p.get ())
 		, fader (std::dynamic_pointer_cast<Amp> (p) != NULL)
@@ -132,6 +133,12 @@ public:
 		owner->SetHighColor (text);
 		owner->SetLowColor (back);
 		owner->DrawString (label, BPoint (x, floorf (frame.top + (frame.Height () + fh.ascent - fh.descent) / 2)));
+	}
+
+	static std::string Label (ProcessorPtr p)
+	{
+		auto to = SideChainTarget (p);
+		return to.second ? "Side chain of " + to.second->display_name () + " on " + to.first->name () : p->display_name ();
 	}
 
 	WeakProcessor processor;
@@ -317,6 +324,13 @@ public:
 						}
 						std::shared_ptr<PluginInsert> insert = std::dynamic_pointer_cast<PluginInsert> (p);
 						std::shared_ptr<InternalSend> send   = std::dynamic_pointer_cast<InternalSend> (p);
+						auto                          chain  = SideChainTarget (p);
+						if (chain.second) {
+							if (!SideChainStep (chain.first, chain.second, NULL)) {
+								Warn ("The side chain couldn't be removed. Stop recording first.");
+							}
+							return;
+						}
 						if ((insert ? RemovePluginStep (route, insert) : send ? RemoveSendStep (route, send) : route->remove_processor (p)) != 0) {
 							Warn (insert ? "The plugin couldn't be removed. Stop recording first." : "The send couldn't be removed. Stop recording first.");
 						}
