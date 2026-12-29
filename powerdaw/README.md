@@ -16,6 +16,9 @@ Cortex; File ▸ Settings… changes it. For tests, `ARDOUR_BACKEND` and
 `ARDOUR_DEVICE` override it (`ARDOUR_BACKEND="None (Dummy)"
 ARDOUR_DEVICE="Sine Wave"` needs no sound card).
 
+The [latest release](https://github.com/idumych/powerdaw/releases/latest) has packages for
+Renku OS x86_64 and arm64.
+
 ## Status
 
 | Area | State | Notes |
