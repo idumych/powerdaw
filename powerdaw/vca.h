@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -27,6 +28,9 @@ void AddVca ();
 void AssignVcaStep (std::shared_ptr<ARDOUR::Route>, std::shared_ptr<ARDOUR::VCA>, bool on);
 void AddVcaStep (ARDOUR::Session*);
 void RemoveVcaStep (std::shared_ptr<ARDOUR::VCA>);
+
+/* the track follows the same VCAs after the change as before, at the same level */
+void KeepVcas (std::shared_ptr<ARDOUR::Route>, std::function<void ()> change);
 
 /* when no window has one any more, before the session goes */
 void LetGoOfVcas ();

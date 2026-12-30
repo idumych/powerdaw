@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "pbd/id.h"
+#include "pbd/xml++.h"
+
 #include "ardour/types.h"
 #include "temporal/timeline.h"
 
@@ -33,6 +36,9 @@ void AddMarker (ARDOUR::Session*, ARDOUR::samplepos_t); // nothing if there is o
 void RenameMarker (ARDOUR::Session*, std::string const& id, std::string const& name);
 void MoveMarker (ARDOUR::Session*, std::string const& id, ARDOUR::samplepos_t);
 void DeleteMarker (ARDOUR::Session*, std::string const& id);
+
+/* a step for a location that was added (before is NULL), removed (after is) or changed; takes both */
+void AddLocationStep (ARDOUR::Session*, const char* name, PBD::ID const&, XMLNode* before, XMLNode* after);
 
 /* moves the playhead to the next marker, or to the one before it (or the start) */
 void GoToMarker (ARDOUR::Session*, bool next);

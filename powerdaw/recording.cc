@@ -4,6 +4,7 @@
  */
 #include "recording.h"
 #include "app.h"
+#include "markers.h"
 #include "snap.h"
 #include "takes.h"
 #include "undo.h"
@@ -31,7 +32,6 @@
 #include "ardour/region.h"
 #include "ardour/session.h"
 #include "ardour/track.h"
-#include "pbd/memento_command.h"
 #include "temporal/tempo.h"
 
 using namespace ARDOUR;
@@ -95,18 +95,14 @@ SetRange (Session* session, Location* range, const char* undo_name, const char* 
 		beep ();
 		return;
 	}
-	session->begin_reversible_command (undo_name);
+	XMLNode* before = range ? &range->get_state () : NULL;
 	if (range) {
-		XMLNode& before = range->get_state ();
 		range->set (timepos_t (start), timepos_t (end));
-		session->add_command (new MementoCommand<Location> (*range, &before, &range->get_state ()));
 	} else {
-		XMLNode& before = session->locations ()->get_state ();
-		range           = new Location (*session, timepos_t (start), timepos_t (end), name, kind);
+		range = new Location (*session, timepos_t (start), timepos_t (end), name, kind);
 		session->locations ()->add (range, true); // the session takes it from there
-		session->add_command (new MementoCommand<Locations> (*session->locations (), &before, &session->locations ()->get_state ()));
 	}
-	session->commit_reversible_command ();
+	AddLocationStep (session, undo_name, range->id (), before, &range->get_state ());
 }
 
 void

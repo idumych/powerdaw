@@ -98,13 +98,13 @@ Markers (uint32* generation)
 
 /* ---- changes -------------------------------------------------------------------- */
 
-/* One marker from before to after; without a state it isn't there. Ardour's own command
+/* One marker or range from before to after; without a state it isn't there. Ardour's own command
  * puts all locations back: that would also take back a loop range made since, or cut the
  * session's end to where it was before the last recording. */
-class MarkerStep : public PBD::Command
+class LocationStep : public PBD::Command
 {
 public:
-	MarkerStep (PBD::ID const& id, XMLNode* before, XMLNode* after) : _id (id), _before (before), _after (after) {}
+	LocationStep (PBD::ID const& id, XMLNode* before, XMLNode* after) : _id (id), _before (before), _after (after) {}
 
 	void operator() () override { Set (_after.get ()); }
 	void undo () override { Set (_before.get ()); }
@@ -143,11 +143,11 @@ private:
 	std::unique_ptr<XMLNode> _before, _after;
 };
 
-static void
-AddStep (Session* session, const char* name, PBD::ID const& id, XMLNode* before, XMLNode* after)
+void
+AddLocationStep (Session* session, const char* name, PBD::ID const& id, XMLNode* before, XMLNode* after)
 {
 	session->begin_reversible_command (name);
-	session->commit_reversible_command (new MarkerStep (id, before, after));
+	session->commit_reversible_command (new LocationStep (id, before, after));
 	session->set_dirty ();
 }
 
@@ -180,7 +180,7 @@ AddMarker (Session* session, samplepos_t at)
 	session->locations ()->next_available_name (name, "Marker ");
 	Location* l = new Location (*session, pos, pos, name, Location::IsMark);
 	session->locations ()->add (l);
-	AddStep (session, "add marker", l->id (), NULL, &l->get_state ());
+	AddLocationStep (session, "add marker", l->id (), NULL, &l->get_state ());
 }
 
 void
@@ -190,7 +190,7 @@ RenameMarker (Session* session, std::string const& id, std::string const& name)
 	if (l && l->name () != name) {
 		XMLNode* before = &l->get_state ();
 		l->set_name (name);
-		AddStep (session, "rename marker", l->id (), before, &l->get_state ());
+		AddLocationStep (session, "rename marker", l->id (), before, &l->get_state ());
 	}
 }
 
@@ -204,7 +204,7 @@ MoveMarker (Session* session, std::string const& id, samplepos_t at)
 			delete before;
 			return;
 		}
-		AddStep (session, "move marker", l->id (), before, &l->get_state ());
+		AddLocationStep (session, "move marker", l->id (), before, &l->get_state ());
 	}
 }
 
@@ -215,7 +215,7 @@ DeleteMarker (Session* session, std::string const& id)
 		PBD::ID  gone   = l->id ();
 		XMLNode* before = &l->get_state ();
 		session->locations ()->remove (l);
-		AddStep (session, "delete marker", gone, before, NULL);
+		AddLocationStep (session, "delete marker", gone, before, NULL);
 	}
 }
 

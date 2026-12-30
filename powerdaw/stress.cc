@@ -61,6 +61,7 @@
 #include "pbd/receiver.h"
 #include "pbd/stateful_diff_command.h"
 
+#include "ardour/automation_watch.h"
 #include "ardour/amp.h"
 #include "ardour/audioengine.h"
 #include "ardour/automation_control.h"
@@ -489,8 +490,14 @@ MuteWithVca (RoutePtr r, std::shared_ptr<VCA> v)
 		list->fast_simple_add (timepos_t (samplepos_t (96000)), 0);
 	}
 	const std::string was = points ();
+	std::shared_ptr<AutomationControl> gain = r->gain_control ();
+	const bool manual = gain->automation_state () == Off && gain->alist ()->empty ();
 	v->mute_control ()->set_value (1, PBD::Controllable::NoGroup);
 	AssignVcaStep (r, v, true);
+	if (manual) {
+		gain->alist ()->editor_add (timepos_t (samplepos_t (0)), gain->get_value (), false); // as the lane's menu does
+		gain->set_automation_state (Play);
+	}
 	Check (points () == was, "assigning a VCA changed mute automation");
 	AssignVcaStep (r, v, false);
 	Check (points () == was, "leaving a VCA changed mute automation");
@@ -500,7 +507,41 @@ MuteWithVca (RoutePtr r, std::shared_ptr<VCA> v)
 	TheSession ()->undo (1);
 	Check (!r->slaved_to (v), "undo didn't take the VCA away");
 	Check (points () == was, "undoing the VCA changed mute automation from " + was + "to " + points ());
+	Check (!manual || gain->automation_state () == Off || !gain->alist ()->empty (), "undoing the VCA left a level that plays no points");
 	v->mute_control ()->set_value (0, PBD::Controllable::NoGroup);
+}
+
+static std::string
+PointsOf (std::shared_ptr<AutomationList> list)
+{
+	std::string out = enum_2_string (list->automation_state ());
+	for (auto const* e : *list) {
+		out += ", " + std::to_string (e->when.samples ()) + " " + std::to_string (e->value);
+	}
+	return out;
+}
+
+/* Taking out a VCA that another one follows, as Ardour can set up, is one step too. */
+static void
+VcaOfVca (std::shared_ptr<VCA> v, std::shared_ptr<VCA> of)
+{
+	Session* s = TheSession ();
+	if (s->actively_recording () || s->capture_pending () || v->assigned_to (&s->vca_manager (), of) || of->assigned_to (&s->vca_manager (), v)) {
+		return;
+	}
+	std::shared_ptr<AutomationList> list = v->gain_control ()->alist ();
+	if (list->empty ()) {
+		list->fast_simple_add (timepos_t (samplepos_t (0)), 0.5);
+		list->fast_simple_add (timepos_t (samplepos_t (48000)), 0.7);
+	}
+	of->gain_control ()->set_value (0.5, PBD::Controllable::NoGroup);
+	v->assign (of);
+	const std::string was = PointsOf (list);
+	RemoveVcaStep (of);
+	Check (s->next_undo () == "remove " + of->name (), "removing a VCA made the step " + s->next_undo ());
+	s->undo (1);
+	Check (v->slaved_to (of), "undo didn't put the VCA back over the other");
+	Check (PointsOf (list) == was, "undoing the removal of a VCA left " + PointsOf (list) + " of " + was);
 }
 
 static void
@@ -511,6 +552,8 @@ EditVca ()
 	std::shared_ptr<VCA> v = Pick (vcas);
 	if (!v || (Chance (10) && TheSession ()->vca_manager ().n_vcas () < 6)) {
 		AddVcaStep (TheSession ());
+	} else if (vcas.size () > 1 && Chance (15)) {
+		VcaOfVca (v, v == vcas[0] ? vcas[1] : vcas[0]);
 	} else if (Chance (8)) {
 		RemoveVcaStep (v);
 	} else if (Chance (30)) {
@@ -1001,6 +1044,43 @@ Do (const char* name, std::function<void ()> f)
 	return took;
 }
 
+/* A ride while playing is a step of its own at once, and undoing it takes out just that.
+ * Not on the app thread: it's held for a moment. */
+static void
+RideAutomation ()
+{
+	std::shared_ptr<AutomationControl> c;
+	std::string                        was;
+	Do ("automation ride", [&] {
+		Session*                           s = TheSession ();
+		std::shared_ptr<AutomationControl> p = PickControl ();
+		if (!p || !p->alist () || p->desc ().toggled || !s->transport_rolling () || AutomationWatch::instance ().writing ()) {
+			return;
+		}
+		p->set_automation_state (Touch);
+		if (p->automation_state () != Touch) {
+			return;
+		}
+		c   = p;
+		was = PointsOf (c->alist ());
+		StartTouch (c);
+		c->set_value (Within (c), PBD::Controllable::UseGroup);
+	});
+	if (!c) {
+		return;
+	}
+	snooze (150000);
+	Do ("let go of it", [&] {
+		StopTouch (c);
+		if (PointsOf (c->alist ()) == was) {
+			return;
+		}
+		Check (TheSession ()->next_undo () == "record " + c->name () + " automation", "a ride made the step " + TheSession ()->next_undo ());
+		TheSession ()->undo (1);
+		Check (PointsOf (c->alist ()) == was, "undoing a ride left " + PointsOf (c->alist ()) + " of " + was);
+	});
+}
+
 static void
 AddReference ()
 {
@@ -1125,6 +1205,14 @@ Drive (void*)
 		if (!moves) {
 			fprintf (stderr, "STRESS ERROR: the transport is stuck after change %d\n", change.load ());
 			++errors;
+		}
+		Do ("play without a take", [] {
+			StopTransport (TheSession ());
+			PlayLoop (true);
+		});
+		snooze (500000);
+		for (int i = 0; i < 20; ++i) {
+			RideAutomation ();
 		}
 		const std::string folder = TheSession ()->path (); // Save as moves it
 		slowest_close = std::max (slowest_close, Do ("close session", [] {

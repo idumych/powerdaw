@@ -43,6 +43,7 @@ public:
 	void remove_automation_watch (std::shared_ptr<ARDOUR::AutomationControl>);
 	void transport_stop_automation_watches (ARDOUR::samplepos_t);
 	void set_session (ARDOUR::Session*);
+	bool writing (); // a fader or the like is recorded right now
 
 	gint timer ();
 

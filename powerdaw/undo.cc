@@ -700,6 +700,8 @@ UndoOrRedo (Session* session, bool redo)
 {
 	if (session->actively_recording () || session->capture_pending ()) {
 		Warn (std::string ("Stop before you ") + (redo ? "redo" : "undo") + ": what you record becomes the last step then.");
+	} else if (AutomationWatch::instance ().writing ()) {
+		Warn (std::string ("Stop before you ") + (redo ? "redo" : "undo") + ": automation is being recorded.");
 	} else if (redo) {
 		session->redo (1);
 	} else {

@@ -53,8 +53,9 @@ LetGoOfVcas ()
 	removed.clear ();
 }
 
-static std::vector<VcaPtr>
-VcasOf (RoutePtr route)
+/* These take a track or bus, or a VCA that follows another one (in sessions made in Ardour) */
+template <typename StripPtr> static std::vector<VcaPtr>
+VcasOf (StripPtr route)
 {
 	std::vector<VcaPtr> out;
 	for (VcaPtr const& v : route->masters (&route->session ().vca_manager ())) {
@@ -78,8 +79,8 @@ struct Assignment {
 }
 
 /* the automation that the engine changes with the VCA's values */
-static std::vector<std::shared_ptr<AutomationList> >
-Lists (RoutePtr route)
+template <typename StripPtr> static std::vector<std::shared_ptr<AutomationList> >
+Lists (StripPtr route)
 {
 	return { route->gain_control ()->alist (), route->mute_control ()->alist (), route->solo_control ()->alist () };
 }
@@ -101,13 +102,15 @@ Restore (std::vector<std::shared_ptr<AutomationList> > const& lists, std::vector
 		if (lists[i] && states[i]) {
 			const AutoState mode = lists[i]->automation_state (); // Write isn't in the state
 			lists[i]->set_state (*states[i], PBD::Stateful::current_state_version);
-			lists[i]->set_automation_state (mode);
+			if (mode == Write || !lists[i]->empty ()) { // played without points, it would jump to its default
+				lists[i]->set_automation_state (mode);
+			}
 		}
 	}
 }
 
-static Assignment
-Assigned (RoutePtr route)
+template <typename StripPtr> static Assignment
+Assigned (StripPtr route)
 {
 	Assignment out;
 	for (VcaPtr const& v : VcasOf (route)) {
@@ -120,8 +123,8 @@ Assigned (RoutePtr route)
 
 /* Without the automation, that is left empty: the engine would scale it and make an undo
  * step of that by itself, also in the middle of an undo. */
-static void
-Unassign (RoutePtr route, VcaPtr vca)
+template <typename StripPtr> static void
+Unassign (StripPtr route, VcaPtr vca)
 {
 	for (auto const& list : Lists (route)) {
 		if (list && !list->empty ()) {
@@ -131,8 +134,8 @@ Unassign (RoutePtr route, VcaPtr vca)
 	route->unassign (vca);
 }
 
-static void
-Assign (RoutePtr route, Assignment const& to)
+template <typename StripPtr> static void
+Assign (StripPtr route, Assignment const& to)
 {
 	std::shared_ptr<GainControl> gain = route->gain_control ();
 	for (VcaPtr const& v : VcasOf (route)) {
@@ -150,8 +153,8 @@ Assign (RoutePtr route, Assignment const& to)
 
 /* The track stays as loud as it is, with its automation.
  * shortcut: at the VCA's level now; automation of the VCA's level isn't copied to the track. */
-static void
-Leave (RoutePtr route, VcaPtr vca)
+template <typename StripPtr> static void
+Leave (StripPtr route, VcaPtr vca)
 {
 	std::shared_ptr<GainControl> gain       = route->gain_control ();
 	const auto                   automation = StatesOf (Lists (route));
@@ -162,6 +165,20 @@ Leave (RoutePtr route, VcaPtr vca)
 	if (is > 0 && was != is && !gain->alist ()->empty ()) {
 		const double most = gain->upper ();
 		gain->alist ()->y_transform ([=] (double v) { return std::min (most, v * was / is); });
+	}
+}
+
+void
+KeepVcas (RoutePtr route, std::function<void ()> change)
+{
+	const std::vector<VcaPtr> of = VcasOf (route);
+	const Assignment          as = Assigned (route);
+	for (VcaPtr const& v : of) {
+		Unassign (route, v);
+	}
+	change ();
+	if (!of.empty ()) {
+		Assign (route, as);
 	}
 }
 
@@ -223,9 +240,13 @@ public:
 		}
 		for (VcaPtr const& v : session.vca_manager ().vcas ()) { // from a session made in Ardour
 			if (v->slaved_to (_vca)) {
-				_vcas.push_back (v);
-				v->unassign (_vca);
+				_vcas.push_back ({ v, Assigned (v) });
+				Leave (v, _vca);
 			}
+		}
+		_own = Assigned (_vca);
+		for (VcaPtr const& v : VcasOf (_vca)) { // or it would still hold on to one that is removed next
+			Unassign (_vca, v);
 		}
 		session.vca_manager ().take_out (_vca);
 		_out = true;
@@ -235,9 +256,10 @@ public:
 	{
 		_vca->session ().vca_manager ().put_back (_vca);
 		_out = false;
-		for (auto const& w : _vcas) {
-			if (VcaPtr v = w.lock ()) {
-				v->assign (_vca);
+		Assign (_vca, _own);
+		for (auto const& v : _vcas) {
+			if (VcaPtr vca = v.first.lock ()) {
+				Assign (vca, v.second);
 			}
 		}
 		for (auto const& r : _routes) {
@@ -250,8 +272,9 @@ public:
 private:
 	VcaPtr                                                  _vca;
 	bool                                                    _out = false;
+	Assignment                                              _own;    // what it followed itself
 	std::vector<std::pair<std::weak_ptr<Route>, Assignment> > _routes; // that followed it
-	std::vector<std::weak_ptr<VCA> >                        _vcas;
+	std::vector<std::pair<std::weak_ptr<VCA>, Assignment> >   _vcas;
 };
 }
 

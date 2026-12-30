@@ -156,6 +156,18 @@ AutomationWatch::transport_stop_automation_watches (samplepos_t when)
 	}
 }
 
+bool
+AutomationWatch::writing ()
+{
+	PBD::Mutex::Lock lm (automation_watch_lock);
+	for (auto const& ac : automation_watches) {
+		if (ac->alist ()->in_write_pass ()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 gint
 AutomationWatch::timer ()
 {

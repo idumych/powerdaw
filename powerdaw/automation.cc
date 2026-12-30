@@ -22,6 +22,7 @@
 #include "ardour/automation_control.h"
 #include "ardour/automation_list.h"
 #include "ardour/plugin_insert.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
 #include "ardour/value_as_string.h"
@@ -68,6 +69,50 @@ StartTouch (WeakControl w)
 	c->start_touch (timepos_t (c->session ().transport_sample ()));
 }
 
+/* The panner plays the width along with the position. */
+static ControlPtr
+WidthOf (ControlPtr c)
+{
+	if (c->desc ().type == PanAzimuthAutomation) {
+		auto routes = c->session ().get_routes ();
+		for (auto const& r : *routes) {
+			if (r->pan_azimuth_control () == c) {
+				return r->pan_width_control ();
+			}
+		}
+	}
+	return ControlPtr ();
+}
+
+/* What was recorded until a control was let go while rolling. The engine makes the undo step
+ * for that when the transport stops: behind those made since, which have it in them already.
+ * shortcut: not for faders of control surfaces, and in Write a pass does last until then */
+static void
+EndPass (Session* session, ControlPtr c)
+{
+	const timepos_t now (session->transport_sample ());
+	bool            begun = false;
+	for (ControlPtr const& p : { c, WidthOf (c) }) {
+		std::shared_ptr<AutomationList> list = p ? p->alist () : NULL;
+		if (!list || list->in_write_pass () || list->in_new_write_pass ()) {
+			continue;
+		}
+		XMLNode* before = list->before ();
+		list->write_pass_finished (now, Config->get_automation_thinning_factor ());
+		if (before) {
+			if (!begun) {
+				session->begin_reversible_command ("record " + c->name () + " automation");
+				begun = true;
+			}
+			session->add_command (list->memento_command (before, &list->get_state ()));
+		}
+		list->start_write_pass (now);
+	}
+	if (begun) {
+		session->commit_reversible_command ();
+	}
+}
+
 void
 StopTouch (WeakControl w, double const* value)
 {
@@ -81,6 +126,9 @@ StopTouch (WeakControl w, double const* value)
 		return;
 	}
 	c->stop_touch (timepos_t (session->transport_sample ()));
+	if (session->transport_rolling ()) {
+		EndPass (session, c);
+	}
 	if (done) {
 		done->Done (value);
 	}
@@ -223,7 +271,8 @@ ValueText (AutomationControl const& c, double value)
 	return value_as_string (c.desc (), value);
 }
 
-/* one undoable change of a control's automation; change returns false if there was none */
+/* One undoable change of a control's automation; change returns false if there was none.
+ * Without its last point a control in Play would jump to its default: it's manual then. */
 static void
 Edit (WeakControl w, const char* name, std::function<bool (ControlPtr, AutomationList&)> change)
 {
@@ -233,27 +282,39 @@ Edit (WeakControl w, const char* name, std::function<bool (ControlPtr, Automatio
 		if (!c || !session || c->alist ()->in_write_pass ()) {
 			return; // not while it's being recorded
 		}
-		std::shared_ptr<AutomationList> list   = c->alist ();
-		XMLNode*                        before = &list->get_state ();
+		ControlPtr                      width        = WidthOf (c);
+		std::shared_ptr<AutomationList> list         = c->alist ();
+		std::shared_ptr<AutomationList> widths       = width ? width->alist () : NULL;
+		XMLNode*                        before       = &list->get_state ();
+		XMLNode*                        width_before = widths ? &widths->get_state () : NULL;
 		if (!change (c, *list)) {
 			delete before;
+			delete width_before;
 			return;
+		}
+		if (list->empty ()) {
+			c->set_automation_state (Off);
+			if (widths) {
+				widths->clear ();
+			}
 		}
 		session->begin_reversible_command (name);
 		session->add_command (list->memento_command (before, &list->get_state ()));
+		if (widths) {
+			session->add_command (widths->memento_command (width_before, &widths->get_state ()));
+		}
 		session->commit_reversible_command ();
 		session->set_dirty ();
 	});
 }
 
 /* on the app thread. Played without a single point, a control would jump to its default:
- * give it one with the value it has. The panner plays the width along with the position. */
+ * give it one with the value it has. */
 static void
-SetState (std::shared_ptr<Route> route, ControlPtr c, AutoState state)
+SetState (ControlPtr c, AutoState state)
 {
 	if (state == Play) {
-		ControlPtr width = c == route->pan_azimuth_control () ? route->pan_width_control () : ControlPtr ();
-		for (ControlPtr const& p : { c, width }) {
+		for (ControlPtr const& p : { c, WidthOf (c) }) {
 			if (p && p->alist () && p->alist ()->empty ()) {
 				p->alist ()->editor_add (timepos_t (0), p->get_value (), false);
 			}
@@ -508,17 +569,15 @@ AutomationLane::MouseDown (BPoint where, BRect lane, TimeScale const& scale, int
 	}
 	samplepos_t at    = scale.Sample (where.x);
 	double      value = Value (lane, where.y);
-	std::weak_ptr<Route> wr = _route;
-	Edit (_control, "add automation point", [at, value, wr] (ControlPtr c, AutomationList& list) {
-		std::shared_ptr<Route> route = wr.lock ();
+	Edit (_control, "add automation point", [at, value] (ControlPtr c, AutomationList& list) {
 		if (list.empty () && at > 0) {
 			list.editor_add (timepos_t (0), c->get_value (), false); // a ramp from the value it had
 		}
 		if (!list.editor_add (timepos_t (at), value, false)) {
 			return false; // there is one already
 		}
-		if (route && c->automation_state () == Off) {
-			SetState (route, c, Play); // or the point does nothing
+		if (c->automation_state () == Off) {
+			SetState (c, Play); // or the point does nothing
 		}
 		return true;
 	});
@@ -723,15 +782,13 @@ LaneHeader::MessageReceived (BMessage* msg)
 			break;
 		}
 		case kMsgMode: {
-			WeakControl          w     = _lane->control ();
-			std::weak_ptr<Route> wr    = _lane->route ();
-			AutoState            state = (AutoState)msg->GetInt32 ("state", Off);
+			WeakControl w     = _lane->control ();
+			AutoState   state = (AutoState)msg->GetInt32 ("state", Off);
 			RunInApp ([=] {
-				ControlPtr             c       = w.lock ();
-				std::shared_ptr<Route> route   = wr.lock ();
-				Session*               session = App::Get ()->Session ();
-				if (c && route && session) {
-					SetState (route, c, state);
+				ControlPtr c       = w.lock ();
+				Session*   session = App::Get ()->Session ();
+				if (c && session) {
+					SetState (c, state);
 					session->set_dirty ();
 				}
 			});

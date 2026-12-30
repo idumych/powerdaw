@@ -195,7 +195,7 @@ Set (State const& state)
 		const std::vector<PBD::ID> stay = node != state.end () ? Members (*node) : std::vector<PBD::ID> ();
 		for (RoutePtr const& r : RouteList (*g->route_list ())) {
 			if (std::find (stay.begin (), stay.end (), r->id ()) == stay.end ()) {
-				g->remove (r);
+				KeepVcas (r, [&] { g->remove (r); }); // a group that Ardour gave a VCA takes it from the track
 			}
 		}
 	}
