@@ -296,9 +296,14 @@ public:
 		plugin->EndTouch.connect_same_thread (_connections, [this] (uint32_t parameter) {
 			if (std::shared_ptr<ControlStep> step = _steps[parameter]) {
 				_steps.erase (parameter);
-				RunInApp ([step] {
-					if (App::Get ()->Session ()) {
+				std::weak_ptr<AutomationControl> held = Control (_insert.lock (), parameter);
+				RunInApp ([step, held] {
+					if (Session* session = App::Get ()->Session ()) {
 						step->Done ();
+						if (std::shared_ptr<AutomationControl> c = held.lock ()) {
+							c->stop_touch (Temporal::timepos_t (session->transport_sample ())); // if the engine hasn't yet
+							EndPass (c);
+						}
 					}
 				});
 			}

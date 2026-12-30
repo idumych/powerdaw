@@ -27,6 +27,8 @@ void SetAutomated (std::shared_ptr<ARDOUR::AutomationControl>, double value);
 /* on the app thread, around the values that belong to one hold of a control: one step to undo */
 void StartTouch (std::weak_ptr<ARDOUR::AutomationControl>);
 void StopTouch (std::weak_ptr<ARDOUR::AutomationControl>, double const* value = NULL);
+/* on the app thread, after a touch that the engine began and ended itself */
+void EndPass (std::shared_ptr<ARDOUR::AutomationControl>);
 
 /* A slider that tells the engine when the user takes hold of it and lets go, which is
  * what Touch mode records between, and one step to undo. The value itself goes the usual way. */

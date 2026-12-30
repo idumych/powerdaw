@@ -1045,17 +1045,20 @@ Do (const char* name, std::function<void ()> f)
 }
 
 /* A ride while playing is a step of its own at once, and undoing it takes out just that.
- * Not on the app thread: it's held for a moment. */
+ * Not on the app thread: it's held for a moment. before: take hold of it while stopped. */
 static void
-RideAutomation ()
+RideAutomation (bool before)
 {
 	std::shared_ptr<AutomationControl> c;
 	std::string                        was;
 	Do ("automation ride", [&] {
 		Session*                           s = TheSession ();
 		std::shared_ptr<AutomationControl> p = PickControl ();
-		if (!p || !p->alist () || p->desc ().toggled || !s->transport_rolling () || AutomationWatch::instance ().writing ()) {
+		if (!p || !p->alist () || p->desc ().toggled || (!before && !s->transport_rolling ()) || AutomationWatch::instance ().writing ()) {
 			return;
+		}
+		if (before) {
+			StopTransport (s);
 		}
 		p->set_automation_state (Touch);
 		if (p->automation_state () != Touch) {
@@ -1064,18 +1067,25 @@ RideAutomation ()
 		c   = p;
 		was = PointsOf (c->alist ());
 		StartTouch (c);
-		c->set_value (Within (c), PBD::Controllable::UseGroup);
+		c->set_value (Within (c), PBD::Controllable::NoGroup); // the others in a group get a step of their own
 	});
 	if (!c) {
 		return;
 	}
+	if (before) {
+		snooze (50000);
+		Do ("play", [] { PlayLoop (true); });
+		snooze (300000);
+		Do ("ride it", [&] { c->set_value (Within (c), PBD::Controllable::NoGroup); });
+	}
 	snooze (150000);
 	Do ("let go of it", [&] {
+		const bool rolls = TheSession ()->transport_rolling (); // it can take a while to start
 		StopTouch (c);
 		if (PointsOf (c->alist ()) == was) {
 			return;
 		}
-		Check (TheSession ()->next_undo () == "record " + c->name () + " automation", "a ride made the step " + TheSession ()->next_undo ());
+		Check (!rolls || TheSession ()->next_undo () == "record " + c->name () + " automation", "a ride made the step " + TheSession ()->next_undo ());
 		TheSession ()->undo (1);
 		Check (PointsOf (c->alist ()) == was, "undoing a ride left " + PointsOf (c->alist ()) + " of " + was);
 	});
@@ -1212,7 +1222,7 @@ Drive (void*)
 		});
 		snooze (500000);
 		for (int i = 0; i < 20; ++i) {
-			RideAutomation ();
+			RideAutomation (i % 4 == 0);
 		}
 		const std::string folder = TheSession ()->path (); // Save as moves it
 		slowest_close = std::max (slowest_close, Do ("close session", [] {

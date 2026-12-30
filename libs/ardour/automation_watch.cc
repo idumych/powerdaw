@@ -76,16 +76,12 @@ AutomationWatch::add_automation_watch (std::shared_ptr<AutomationControl> ac)
 	DEBUG_TRACE (DEBUG::Automation, string_compose ("now watching control %1 for automation, astate = %2\n", ac->name(), enum_2_string (ac->automation_state())));
 	std::pair<AutomationWatches::iterator, bool> r = automation_watches.insert (ac);
 
-	if (!r.second) {
-		return;
-	}
-
 	/* if an automation control is added here while the transport is
 	 * rolling, make sure that it knows that there is a write pass going
 	 * on, rather than waiting for the transport to start.
 	 */
 
-	if (_session && _session->transport_rolling() && ac->alist()->automation_write()) {
+	if (_session && _session->transport_rolling() && ac->alist()->automation_write() && !ac->alist()->in_write_pass()) {
 		DEBUG_TRACE (DEBUG::Automation, string_compose ("\ttransport is rolling @ %1, audible = %2so enter write pass\n",
 								_session->transport_speed(), _session->audible_sample()));
 		/* add a guard point since we are already moving */
@@ -98,6 +94,10 @@ AutomationWatch::add_automation_watch (std::shared_ptr<AutomationControl> ac)
 		}
 
 		ac->list()->set_in_write_pass (true, true, pos);
+	}
+
+	if (!r.second) {
+		return;
 	}
 
 	/* we can't store shared_ptr<Destructible> in connections because it

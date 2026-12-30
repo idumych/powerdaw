@@ -84,12 +84,17 @@ WidthOf (ControlPtr c)
 	return ControlPtr ();
 }
 
-/* What was recorded until a control was let go while rolling. The engine makes the undo step
+/* What was recorded until a control was let go, or got another mode, while rolling. The engine makes the undo step
  * for that when the transport stops: behind those made since, which have it in them already.
+ * touched: from before the touch, if that began before the transport rolled.
  * shortcut: not for faders of control surfaces, and in Write a pass does last until then */
 static void
-EndPass (Session* session, ControlPtr c)
+EndPass (ControlPtr c, XMLNode*& touched)
 {
+	Session* session = App::Get ()->Session ();
+	if (!session || !c || !session->transport_rolling ()) {
+		return;
+	}
 	const timepos_t now (session->transport_sample ());
 	bool            begun = false;
 	for (ControlPtr const& p : { c, WidthOf (c) }) {
@@ -98,6 +103,11 @@ EndPass (Session* session, ControlPtr c)
 			continue;
 		}
 		XMLNode* before = list->before ();
+		if (p == c && before && touched) {
+			std::swap (before, touched);
+			delete touched;
+			touched = NULL;
+		}
 		list->write_pass_finished (now, Config->get_automation_thinning_factor ());
 		if (before) {
 			if (!begun) {
@@ -114,21 +124,27 @@ EndPass (Session* session, ControlPtr c)
 }
 
 void
+EndPass (ControlPtr c)
+{
+	XMLNode* none = NULL;
+	EndPass (c, none);
+}
+
+void
 StopTouch (WeakControl w, double const* value)
 {
-	XMLNode* before = before_touch;
-	before_touch    = NULL;
 	std::unique_ptr<ControlStep> done (step.release ());
 	ControlPtr c       = w.lock ();
 	Session*   session = App::Get ()->Session ();
 	if (!c || !session) {
-		delete before;
+		delete before_touch;
+		before_touch = NULL;
 		return;
 	}
 	c->stop_touch (timepos_t (session->transport_sample ()));
-	if (session->transport_rolling ()) {
-		EndPass (session, c);
-	}
+	EndPass (c, before_touch);
+	XMLNode* before = before_touch; // unless that was it
+	before_touch    = NULL;
 	if (done) {
 		done->Done (value);
 	}
@@ -293,7 +309,9 @@ Edit (WeakControl w, const char* name, std::function<bool (ControlPtr, Automatio
 			return;
 		}
 		if (list->empty ()) {
-			c->set_automation_state (Off);
+			if (c->automation_state () != Write) {
+				c->set_automation_state (Off);
+			}
 			if (widths) {
 				widths->clear ();
 			}
@@ -789,6 +807,7 @@ LaneHeader::MessageReceived (BMessage* msg)
 				Session*   session = App::Get ()->Session ();
 				if (c && session) {
 					SetState (c, state);
+					EndPass (c);
 					session->set_dirty ();
 				}
 			});
