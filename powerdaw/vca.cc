@@ -148,7 +148,8 @@ Assign (RoutePtr route, Assignment const& to)
 	gain->use_saved_master_ratios ();
 }
 
-/* The track stays as loud as it is, with its automation. */
+/* The track stays as loud as it is, with its automation.
+ * shortcut: at the VCA's level now; automation of the VCA's level isn't copied to the track. */
 static void
 Leave (RoutePtr route, VcaPtr vca)
 {

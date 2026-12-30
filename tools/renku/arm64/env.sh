@@ -28,7 +28,8 @@ fi
 # only runtime path is ours, not the build folders libtool and others add: the bundled
 # libraries are next to PowerDAW in lib/ardour9, one or two folders above the plugins. The
 # toolchain has only a static libgcc: with a copy of its unwinder in each library, exceptions
-# don't get from one to another, so libgcc_s comes first.
+# don't get from one to another, so libgcc_s comes first. -S: its debug information names the
+# folder it was built in.
 headers="" h=$SYSROOT/develop/headers
 if [ -d "$h" ]; then
 	for d in $(find "$h/os" -mindepth 1 -type d | sort) "$h/os" "$h/be_apps/Tracker" \
@@ -44,7 +45,7 @@ for tool in gcc g++; do
 		exec "$TOOLS/generated/cross-tools-arm64/bin/$TARGET-$tool" --sysroot="$SYSROOT" "\$@" $headers \\
 			-ffile-prefix-map="$HOME/"= -ffile-prefix-map="$W/"= -B"$SYSROOT/develop/lib" -L"$SYSROOT/develop/lib" -L"$SYSROOT/lib" \\
 			-Wl,-rpath-link="$DEPS/lib:$SYSROOT/lib" '-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:\$ORIGIN/../..' \\
-			-Wl,--push-state,--as-needed -lgcc_s -Wl,--pop-state
+			-Wl,-S -Wl,--push-state,--as-needed -lgcc_s -Wl,--pop-state
 	END
 	chmod +x "$W/bin/$TARGET-$tool"
 done

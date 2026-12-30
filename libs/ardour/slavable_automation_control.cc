@@ -334,6 +334,7 @@ SlavableAutomationControl::remove_master (std::shared_ptr<AutomationControl> m)
 	pre_remove_master (m);
 
 	const double old_val = AutomationControl::get_double ();
+	const bool   had_automation = _list && !_list->empty (); // before a write pass adds the new value: PowerDAW empties it, to do that itself
 
 	bool update_value = false;
 	double master_ratio = 0;
@@ -368,7 +369,7 @@ SlavableAutomationControl::remove_master (std::shared_ptr<AutomationControl> m)
 		}
 
 		/* ..and update automation */
-		if (_list) {
+		if (had_automation) {
 			XMLNode* before = &alist ()->get_state ();
 			if (master->automation_playback () && master->list()) {
 				_list->list_merge (*master->list().get(), std::bind (&SlavableAutomationControl::scale_automation_callback, this, _1, _2));
@@ -404,6 +405,7 @@ SlavableAutomationControl::clear_masters ()
 	}
 
 	const double old_val = AutomationControl::get_double ();
+	const bool   had_automation = _list && !_list->empty (); // before a write pass adds the new value: PowerDAW empties it, to do that itself
 
 	AutomationControlList masters;
 	bool update_value = false;
@@ -444,7 +446,7 @@ SlavableAutomationControl::clear_masters ()
 			}
 
 			/* ..and update automation */
-			if (_list) {
+			if (had_automation) {
 				XMLNode* before = &alist ()->get_state ();
 				if (!masters.empty()) {
 					for (AutomationControlList::const_iterator m = masters.begin(); m != masters.end(); ++m) {

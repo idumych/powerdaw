@@ -25,6 +25,8 @@ rm -rf "$STAGE" "$PKG" "$OUT"
 BACKENDS=dummy,mediakit sh tools/renku/configure.sh --optimize \
 	--prefix=/boot/system --bindir=/boot/system/bin --libdir=/boot/system/lib \
 	--datadir=/boot/system/data --configdir=/boot/system/settings ${CONFIGURE_ARGS:-}
+sed "s|$HOME/||g" libs/ardour/config_text.cc > "$ROOT/build/config_text" # the flags it reports
+cat "$ROOT/build/config_text" > libs/ardour/config_text.cc
 python3 ./waf -j"${JOBS:-8}"
 python3 ./waf install --destdir="$STAGE"
 mv "$STAGE/boot/system" "$PKG"

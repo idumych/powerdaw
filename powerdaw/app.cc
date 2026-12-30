@@ -826,7 +826,7 @@ App::MessageReceived (BMessage* msg)
 			break;
 
 		case kMsgCloseSession:
-			if (CloseSession (true)) {
+			if (CloseSession (msg->GetBool ("ask", true))) { // the stress test doesn't
 				ShowStart ();
 			}
 			break;

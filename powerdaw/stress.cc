@@ -477,6 +477,9 @@ MuteWithVca (RoutePtr r, std::shared_ptr<VCA> v)
 		}
 		return out;
 	};
+	if (TheSession ()->actively_recording () || TheSession ()->capture_pending ()) {
+		return; // no undo now
+	}
 	if (r->slaved_to (v) || list->writing ()) {
 		return;
 	}
@@ -492,6 +495,7 @@ MuteWithVca (RoutePtr r, std::shared_ptr<VCA> v)
 	AssignVcaStep (r, v, false);
 	Check (points () == was, "leaving a VCA changed mute automation");
 	TheSession ()->undo (1);
+	Check (TheSession ()->next_undo () == "assign to " + v->name (), "leaving a VCA made another step: " + TheSession ()->next_undo ());
 	Check (points () == was, "undoing that changed mute automation");
 	TheSession ()->undo (1);
 	Check (!r->slaved_to (v), "undo didn't take the VCA away");
@@ -1033,16 +1037,6 @@ ToneIsThere ()
 	there = now;
 }
 
-/* What the engine is still busy with can make the session dirty again: then the app asks
- * whether to save it, and nobody answers. */
-static void
-SaveClean ()
-{
-	for (int i = 0; i < 100 && (i == 0 || TheSession ()->dirty ()); ++i) {
-		TheSession ()->save_state ("");
-	}
-}
-
 static int32
 Drive (void*)
 {
@@ -1135,8 +1129,9 @@ Drive (void*)
 		const std::string folder = TheSession ()->path (); // Save as moves it
 		slowest_close = std::max (slowest_close, Do ("close session", [] {
 			StopTransport (TheSession ()); // ends automation passes, or the app asks whether to save them
-			SaveClean ();
+			TheSession ()->save_state ("");
 			BMessage m (kMsgCloseSession);
+			m.AddBool ("ask", false); // a plugin can change its own state after the save
 			App::Get ()->MessageReceived (&m);
 		}));
 		if (round == rounds) {
