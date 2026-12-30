@@ -2,6 +2,7 @@
  * Native BeAPI front end for Ardour on Renku OS / Haiku: punch recording, count-in,
  * input monitoring and level meters. GPL-2.0-or-later, like the rest of Ardour.
  */
+#include "look.h"
 #include "recording.h"
 #include "app.h"
 #include "markers.h"
@@ -262,15 +263,15 @@ AddRecordingItems (BMenu* transport)
 	transport->AddItem (Item ("Hear armed tracks", kMsgMonitorArmed));
 }
 
-class RecordButton : public BButton
+class RecordButton : public look::Button
 {
 public:
-	RecordButton (const char* name, BMessage* msg) : BButton (name, "Record", msg) { SetBehavior (B_TOGGLE_BEHAVIOR); }
+	RecordButton (const char* name, BMessage* msg) : look::Button (name, "Record", msg, Record) { SetBehavior (B_TOGGLE_BEHAVIOR); }
 
 	void Draw (BRect update) override
 	{
-		if (Value () != B_CONTROL_ON) {
-			BButton::Draw (update);
+		if (look::Modern () || Value () != B_CONTROL_ON) {
+			look::Button::Draw (update);
 			return;
 		}
 		static const rgb_color red   = { 215, 0, 0, 255 };
@@ -291,7 +292,7 @@ NewRecordButton (const char* name, BMessage* msg)
 BButton*
 NewPunchButton ()
 {
-	BButton* b = new BButton ("punch", "Punch", new BMessage (kMsgPunch));
+	BButton* b = new look::Button ("punch", "Punch", new BMessage (kMsgPunch));
 	b->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	b->SetToolTip ("Record only inside the punch range");
 	return b;

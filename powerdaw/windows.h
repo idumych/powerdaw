@@ -158,6 +158,35 @@ private:
 	int64            _last_pos = 0; // of the playhead
 };
 
+/* The modern look's views, for the session window. All of them read the session at 25 Hz or
+ * less by themselves, and send kMsgRouteSelected to their window when a track is clicked. */
+enum {
+	kMsgRouteSelected = 'Vsel', // "route": its PBD::ID as a string
+};
+
+/* stage.cc: PowerMix's floor. A track's place is its pan and gain; dragging moves it. */
+class StageView : public BView
+{
+public:
+	StageView (ARDOUR::Session*);
+	void Select (std::shared_ptr<ARDOUR::Route>);
+	void Draw (BRect) override;
+
+private:
+	ARDOUR::Session* _session;
+};
+
+/* inspector.cc: the settings of the selected track */
+class InspectorView : public BView
+{
+public:
+	InspectorView (ARDOUR::Session*);
+	void Select (std::shared_ptr<ARDOUR::Route>); // or NULL
+
+private:
+	ARDOUR::Session* _session;
+};
+
 /* Window ▸ Mixer: one strip per track, then the master bus. */
 class MixerWindow : public BWindow
 {

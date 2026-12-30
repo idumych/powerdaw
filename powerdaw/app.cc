@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "look.h"
 #include "clipboard.h"
 #include "import.h"
 #include "markers.h"
@@ -231,6 +232,8 @@ App::~App ()
 	delete _open_panel;
 }
 
+static const char* const kModernLook = "modern_look";
+
 void
 App::LoadSettings ()
 {
@@ -243,6 +246,7 @@ App::LoadSettings ()
 		_recent.push_back (s);
 	}
 	_settings.RemoveName ("recent");
+	look::SetModern (_settings.GetBool (kModernLook, false));
 }
 
 void
@@ -655,9 +659,27 @@ App::CloseSession (bool ask)
 			return false;
 		}
 	}
-	/* the windows read the session: close them before it goes, keeping their frames */
-	ClosePianoRolls ();
+	/* the windows read the session: close them before it goes */
 	ClosePluginWindows ();
+	CloseViews ();
+	CloseRoutingWindows (); // last: it waits until no window holds a removed track any more
+	SaveSettings ();
+
+	WatchMarkers (NULL);
+	ClearClipboard ();
+	/* what the windows asked for while this closed them has pointers to the session */
+	_loop.drop_calls ();
+	delete _session;
+	_session = NULL;
+	_session_folder.clear ();
+	return true;
+}
+
+/* the session's main windows, keeping their frames */
+void
+App::CloseViews ()
+{
+	ClosePianoRolls ();
 	if (_mixer && _mixer->Lock ()) {
 		_settings.RemoveName ("mixer_frame");
 		_settings.AddRect ("mixer_frame", _mixer->Frame ());
@@ -670,17 +692,25 @@ App::CloseSession (bool ask)
 		_editor->Quit ();
 	}
 	_editor = NULL;
-	CloseRoutingWindows (); // last: it waits until no window holds a removed track any more
-	SaveSettings ();
+}
 
-	WatchMarkers (NULL);
-	ClearClipboard ();
-	/* what the windows asked for while this closed them has pointers to the session */
-	_loop.drop_calls ();
-	delete _session;
-	_session = NULL;
-	_session_folder.clear ();
-	return true;
+/* They are made again in the other look; the session doesn't notice. */
+void
+App::SetModernLook (bool on)
+{
+	if (!_session || on == look::Modern () || !CloseExport () || !CloseImport () || !CloseRegionFx ()) {
+		return;
+	}
+	const bool mixer = _mixer;
+	CloseViews ();
+	CloseSessionWindows ();
+	look::SetModern (on);
+	_settings.SetBool (kModernLook, on);
+	SaveSettings ();
+	ShowEditor ();
+	if (mixer) {
+		ShowMixer ();
+	}
 }
 
 void
@@ -857,6 +887,10 @@ App::MessageReceived (BMessage* msg)
 			if (_session) {
 				Autosave (_session);
 			}
+			break;
+
+		case kMsgModernLook:
+			SetModernLook (!look::Modern ());
 			break;
 
 		case kMsgSaveMidi:

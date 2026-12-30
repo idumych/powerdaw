@@ -735,7 +735,7 @@ RemoveRoute (ARDOUR::Session& session, std::weak_ptr<Route> weak)
 }
 
 void
-CloseRoutingWindows ()
+CloseSessionWindows ()
 {
 	for (int32 i = be_app->CountWindows () - 1; i >= 0; --i) {
 		BWindow* w = be_app->WindowAt (i);
@@ -743,6 +743,12 @@ CloseRoutingWindows ()
 			w->Quit ();
 		}
 	}
+}
+
+void
+CloseRoutingWindows ()
+{
+	CloseSessionWindows ();
 	/* removed tracks can't outlive the session. At most 2 s, in case something else holds one */
 	for (int i = 0; !removed.empty () && i < 400; ++i) {
 		LetGoOfRemoved ();

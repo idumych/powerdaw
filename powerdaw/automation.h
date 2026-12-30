@@ -43,12 +43,17 @@ public:
 	void KeyDown (const char*, int32) override;
 	void KeyUp (const char*, int32) override;
 	void MessageReceived (BMessage*) override;
+	void DrawBar () override;
+	void DrawThumb () override;
+	/* what the bar is filled with in the modern look */
+	void SetFill (rgb_color c) { _fill = c; }
 
 private:
 	void Touch ();
 	void Release ();
 	std::weak_ptr<ARDOUR::AutomationControl> _control;
 	bool                                     _touching = false;
+	rgb_color                                _fill     = { 91, 155, 255, 255 };
 };
 
 /* where the timeline shows a time: x in view coordinates */

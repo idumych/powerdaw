@@ -98,3 +98,5 @@ void PanRoute (std::shared_ptr<ARDOUR::Route>, double azimuth);
 
 /* closes this file's windows and lets go of removed tracks, before the session goes */
 void CloseRoutingWindows ();
+/* just the windows, when the session stays open */
+void CloseSessionWindows ();

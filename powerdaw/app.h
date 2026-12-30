@@ -43,6 +43,7 @@ enum {
 	kMsgImportRefs     = 'Rimp', // "refs": audio and MIDI files for new tracks at the playhead
 	kMsgSaveMidi       = 'Nmid', // "directory", "name": of the MIDI file to write
 	kMsgAutosave       = 'Nasv',
+	kMsgModernLook     = 'Wlok', // the other look
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // there are calls to run
 	kMsgWindowClosed   = 'Wcls', // "which": 'edit' or 'mixr'
@@ -116,6 +117,8 @@ private:
 	void ShowStart ();
 	void ShowEditor ();
 	void ShowMixer ();
+	void CloseViews ();
+	void SetModernLook (bool);
 	void AddRecent (const std::string& folder);
 	void LoadSettings ();
 	void SaveSettings ();

@@ -2,6 +2,7 @@
  * Native BeAPI front end for Ardour on Renku OS / Haiku: automation lanes, and
  * controls that record it. GPL-2.0-or-later, like the rest of Ardour.
  */
+#include "look.h"
 #include "automation.h"
 #include "app.h"
 #include "routing.h"
@@ -245,6 +246,18 @@ TouchSlider::MessageReceived (BMessage* msg)
 		return;
 	}
 	BSlider::MessageReceived (msg);
+}
+
+void
+TouchSlider::DrawBar ()
+{
+	look::Modern () ? look::DrawBar (this, _fill) : BSlider::DrawBar ();
+}
+
+void
+TouchSlider::DrawThumb ()
+{
+	look::Modern () ? look::DrawThumb (this) : BSlider::DrawThumb ();
 }
 
 /* ---- parameters ------------------------------------------------------------ */

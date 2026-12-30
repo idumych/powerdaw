@@ -7,6 +7,7 @@
 #include "clipboard.h"
 #include "fades.h"
 #include "import.h"
+#include "look.h"
 #include "midi_files.h"
 #include "routing.h"
 #include "markers.h"
@@ -1452,6 +1453,10 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	view->AddItem (Item ("Zoom in", kMsgZoomIn, '+'));
 	view->AddItem (Item ("Zoom out", kMsgZoomOut, '-'));
 	view->AddItem (Item ("Fit session", kMsgFit, '0'));
+	view->AddSeparatorItem ();
+	BMenuItem* modern = Item ("Modern look", kMsgModernLook, 0, 0, be_app);
+	modern->SetMarked (look::Modern ());
+	view->AddItem (modern);
 	bar->AddItem (view);
 	/* Alt++ arrives as Alt+= (or Alt+Shift+=) on most keymaps */
 	AddShortcut ('=', B_COMMAND_KEY, new BMessage (kMsgZoomIn));
