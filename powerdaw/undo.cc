@@ -694,3 +694,15 @@ ControlStep::Done (double const* value)
 		}
 	}, [set, after] { set (after); });
 }
+
+void
+UndoOrRedo (Session* session, bool redo)
+{
+	if (session->actively_recording () || session->capture_pending ()) {
+		Warn (std::string ("Stop before you ") + (redo ? "redo" : "undo") + ": what you record becomes the last step then.");
+	} else if (redo) {
+		session->redo (1);
+	} else {
+		session->undo (1);
+	}
+}

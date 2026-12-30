@@ -1284,6 +1284,16 @@ Locations::set_state (const XMLNode& node, int version)
 
 	XMLNodeList nlist = node.children();
 
+	/* The session and its tracks use these two: when they go (undo), they must be told. */
+	for (Location* loc : { auto_loop_location (), auto_punch_location () }) {
+		if (loc && std::none_of (nlist.begin (), nlist.end (), [loc] (XMLNode const* n) {
+					XMLProperty const* id = n->property ("id");
+					return id && PBD::ID (id->value ()) == loc->id ();
+				})) {
+			remove (loc);
+		}
+	}
+
 	/* build up a new locations list in here */
 	LocationList new_locations;
 

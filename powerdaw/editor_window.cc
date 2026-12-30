@@ -17,6 +17,7 @@
 #include "video.h"
 #include "recording.h"
 #include "takes.h"
+#include "undo.h"
 #include "plugins.h"
 #include "session_save.h"
 #include "region_fx.h"
@@ -1898,11 +1899,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 		case kMsgUndo:
 		case kMsgRedo:
 			_timeline->ClearSelection (); // the selected region may not survive the undo
-			if (msg->what == kMsgUndo) {
-				RunInApp ([session] { session->undo (1); });
-			} else {
-				RunInApp ([session] { session->redo (1); });
-			}
+			RunInApp ([session, redo = msg->what == kMsgRedo] { UndoOrRedo (session, redo); });
 			break;
 
 		case kMsgDelete: {

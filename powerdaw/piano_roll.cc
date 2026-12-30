@@ -8,6 +8,7 @@
 #include "app.h"
 #include "midi.h"
 #include "snap.h"
+#include "undo.h"
 #include "windows.h"
 
 #include <Clipboard.h>
@@ -1472,10 +1473,8 @@ public:
 				_roll->SetVelocity (_velocity->Value (), !_velocity_moving);
 				break;
 			case kMsgUndo:
-				RunInApp ([session] { session->undo (1); });
-				break;
 			case kMsgRedo:
-				RunInApp ([session] { session->redo (1); });
+				RunInApp ([session, redo = msg->what == kMsgRedo] { UndoOrRedo (session, redo); });
 				break;
 			case kMsgDelete:
 				_roll->DeleteSelected ();

@@ -911,13 +911,7 @@ Session::process_event (SessionEvent* ev)
 			DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Postponing and moving event to immediate queue: %1 @ %2\n", enum_2_string (ev->type), _transport_sample));
 			if (ev->action_sample == SessionEvent::Immediate) {
 				immediate_events.push_back (ev);
-				return;
-			}
-			/* It is in the list of events, which owns it. */
-			immediate_events.push_back (new SessionEvent (ev->type, ev->action, SessionEvent::Immediate, ev->target_sample, ev->speed, ev->yes_or_no, ev->second_yes_or_no, ev->third_yes_or_no));
-			if (ev->type == SessionEvent::TransportStateChange) {
-				_remove_event (ev); // the others stay for the next time
-			}
+			} // else it stays in the list of events: the transport waits there, and comes back to it
 			return;
 		}
 	}
@@ -1091,8 +1085,6 @@ Session::process_event (SessionEvent* ev)
 
 	if (remove) {
 		del = (del && !_remove_event (ev));
-	} else if (ev->action_sample == SessionEvent::Immediate) {
-		del = true; // the copy of a postponed event, see above
 	}
 
 	if (del) {

@@ -11,7 +11,7 @@
 
 #include "pbd/id.h"
 
-namespace ARDOUR { class AutomationControl; class InternalSend; class PluginInsert; class Processor; class Route; class Send; class Stripable; class Track; class Variant; }
+namespace ARDOUR { class AutomationControl; class InternalSend; class PluginInsert; class Processor; class Route; class Send; class Session; class Stripable; class Track; class Variant; }
 
 /* the ones a strip lists, in signal order */
 std::vector<std::shared_ptr<ARDOUR::Processor> > VisibleProcessors (std::shared_ptr<ARDOUR::Route>);
@@ -42,6 +42,9 @@ bool LoadPresetStep (std::shared_ptr<ARDOUR::PluginInsert>, std::string const& u
 
 /* a file or a text of a plugin */
 void SetPropertyStep (std::shared_ptr<ARDOUR::PluginInsert>, uint32_t key, ARDOUR::Variant const&);
+
+/* The menu items. While recording the engine refuses: the take isn't in the history yet. */
+void UndoOrRedo (ARDOUR::Session*, bool redo);
 
 /* Runs `change`, which makes the track use another of its playlists (its takes) */
 void PlaylistStep (std::shared_ptr<ARDOUR::Track>, std::string const& name, std::function<void ()> change);

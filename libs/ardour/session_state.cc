@@ -6908,7 +6908,7 @@ out:
 void
 Session::undo (uint32_t n)
 {
-	if (actively_recording()) {
+	if (actively_recording() || capture_pending ()) {
 		return;
 	}
 	StateProtector stp (this);
@@ -6918,7 +6918,7 @@ Session::undo (uint32_t n)
 void
 Session::redo (uint32_t n)
 {
-	if (actively_recording()) {
+	if (actively_recording() || capture_pending ()) {
 		return;
 	}
 
