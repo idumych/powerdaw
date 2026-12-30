@@ -678,7 +678,9 @@ SMFSource::mark_midi_streaming_write_completed (const WriterLock& lm, Evoral::Se
 	try {
 		update_length (timepos_t (duration.beats()));
 		Evoral::SMF::end_write (_path);
+		_write_failed = false;
 	} catch (std::exception & e) {
+		_write_failed = true;
 		error << string_compose (_("Exception while writing %1, file may be corrupt/unusable"), _path) << endmsg;
 	}
 
@@ -904,7 +906,9 @@ SMFSource::flush_midi (const WriterLock& lock)
 
 	ensure_disk_file (lock);
 
+	_write_failed = true; // if this throws
 	Evoral::SMF::end_write (_path);
+	_write_failed = false;
 	/* data in the file means its no longer removable */
 	mark_nonremovable ();
 

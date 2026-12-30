@@ -28,6 +28,7 @@
 #include <MediaRoster.h>
 #include <MessageRunner.h>
 #include <Path.h>
+#include <Roster.h>
 
 #include <cstdlib>
 #include <iostream>
@@ -175,19 +176,23 @@ static LogReceiver log_receiver;
 std::string
 SessionDisplayName (const std::string& folder)
 {
-	return PBD::basename_nosuffix (folder);
+	return Glib::path_get_basename (folder);
 }
 
-void
+bool
 StopTransport (ARDOUR::Session* session)
 {
 	if (IsRolling (session)) {
 		session->request_stop ();
 	}
 	/* the butler makes the regions, after the transport has stopped */
-	for (int i = 0; i < 500 && (!session->transport_stopped () || session->butler ()->transport_work_requested ()); ++i) {
+	for (int i = 0; !session->transport_stopped () || session->butler ()->transport_work_requested (); ++i) {
+		if (i == 500) {
+			return false;
+		}
 		Glib::usleep (10000);
 	}
+	return true;
 }
 
 static BPath
@@ -295,7 +300,9 @@ App::RefsReceived (BMessage* msg)
 	}
 	BEntry entry (&ref, true);
 	BPath  path;
-	entry.GetPath (&path);
+	if (entry.GetPath (&path) != B_OK) {
+		return; // a link to nothing
+	}
 	std::string p = path.Path ();
 	if (_start || _editor) {
 		OpenSession (p);
@@ -375,9 +382,19 @@ App::AboutRequested ()
 }
 
 /* The media server ended, or started anew: our node isn't connected to anything any more */
+/* the media services, to tell a restart */
+static std::pair<team_id, team_id>
+MediaTeams ()
+{
+	return { be_roster->TeamFor ("application/x-vnd.Be.media-server"), be_roster->TeamFor ("application/x-vnd.Be.addon-host") };
+}
+
 void
 App::MediaServerChanged (uint32 what)
 {
+	if (MediaTeams () == _media_teams) {
+		return; // "started" also comes when a sound card or a camera was plugged in or out
+	}
 	AudioEngine* engine = AudioEngine::instance ();
 	if (!_session || !engine->current_backend () || engine->current_backend_name () != "Media Kit") {
 		return;
@@ -394,6 +411,7 @@ App::MediaServerChanged (uint32 what)
 	}
 	if (what == B_MEDIA_SERVER_STARTED) {
 		engine->stop ();
+		_media_teams = MediaTeams ();
 		if (engine->start () != 0) {
 			Warn ("PowerDAW has no sound any more, as the system's media services were restarted. Save the session and open it again.");
 		}
@@ -427,6 +445,7 @@ App::StartEngine (uint32 rate)
 	if (engine->set_sample_rate (rate) != 0) {
 		std::cerr << "cannot set sample rate " << rate << std::endl;
 	}
+	_media_teams = MediaTeams ();
 	if (engine->start () != 0) {
 		Warn ("The audio engine could not be started.");
 		return false;
@@ -484,6 +503,10 @@ App::OpenSession (const std::string& path)
 			}
 			if (found.size () == 1) {
 				state = found.front ();
+			} else if (!found.empty ()) {
+				Warn ("\"" + folder + "\" has several snapshots. Open one of its .ardour files.");
+				ShowStart ();
+				return;
 			}
 		}
 	}
@@ -523,14 +546,16 @@ App::OpenSession (const std::string& path)
 void
 App::CreateSession (const std::string& name, const std::string& parent, uint32 rate)
 {
-	if (_session && !CloseSession (true)) {
-		return;
-	}
 	std::string folder = Glib::build_filename (parent, name);
 	if (Glib::file_test (folder, Glib::FILE_TEST_EXISTS)) {
 		std::string text = "There is already a session called \"" + name + "\" in that folder.";
 		Warn (text);
-		ShowStart ();
+		if (!_session) {
+			ShowStart ();
+		}
+		return;
+	}
+	if (_session && !CloseSession (true)) {
 		return;
 	}
 	create_directory (parent.c_str (), 0755);
@@ -572,7 +597,6 @@ App::SessionReady (ARDOUR::Session* s, const std::string& folder)
 		_start = NULL;
 	}
 	ShowEditor ();
-	Broadcast (kMsgSessionChanged);
 }
 
 void
@@ -598,7 +622,14 @@ App::CloseSession (bool ask)
 	if (!CloseExport () || !CloseImport () || !CloseRegionFx ()) {
 		return false;
 	}
-	StopTransport (_session); // before the question: a take it ends has to be saved too
+	while (!StopTransport (_session)) { // before the question: a take it ends has to be saved too
+		BAlert* alert = new BAlert ("PowerDAW", "PowerDAW is still writing the last recording. If you close the session now, that recording is lost.",
+		                            "Close anyway", "Wait", NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+		alert->SetShortcut (1, B_ESCAPE);
+		if (alert->Go () == 0) {
+			break;
+		}
+	}
 	if (ask && _session->dirty ()) {
 		std::string text = "Save changes to the session \"" + _session->name () + "\" before closing?";
 		BAlert* alert = new BAlert ("PowerDAW", text.c_str (), "Cancel", "Don't save", "Save",
@@ -630,7 +661,6 @@ App::CloseSession (bool ask)
 	CloseRoutingWindows (); // last: it waits until no window holds a removed track any more
 	SaveSettings ();
 
-	_session_connections.drop_connections ();
 	WatchMarkers (NULL);
 	ClearClipboard ();
 	/* what the windows asked for while this closed them has pointers to the session */
@@ -639,18 +669,6 @@ App::CloseSession (bool ask)
 	_session = NULL;
 	_session_folder.clear ();
 	return true;
-}
-
-void
-App::Broadcast (uint32 what)
-{
-	BMessage msg (what);
-	if (_editor) {
-		_editor->PostMessage (&msg);
-	}
-	if (_mixer) {
-		_mixer->PostMessage (&msg);
-	}
 }
 
 void

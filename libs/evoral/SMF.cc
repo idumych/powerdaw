@@ -619,7 +619,9 @@ SMF::end_write (string const & path)
 		return;
 	}
 
-	FILE* f = g_fopen (path.c_str(), "w+b");
+	/* not over the old file, which stays if this fails (a full disk) */
+	const string tmp = path + ".tmp";
+	FILE* f = g_fopen (tmp.c_str(), "w+b");
 	if (f == 0) {
 		throw FileError (path);
 	}
@@ -638,12 +640,11 @@ SMF::end_write (string const & path)
 
 	std::cerr << "SMF::end write with for export = " << _for_export << std::endl;
 
-	if (smf_save(_smf, f) != 0) {
-		fclose(f);
+	const bool saved = smf_save(_smf, f) == 0 && !ferror (f);
+	if (fclose(f) != 0 || !saved || g_rename (tmp.c_str(), path.c_str()) != 0) {
+		g_unlink (tmp.c_str());
 		throw FileError (path);
 	}
-
-	fclose(f);
 }
 
 Temporal::Beats

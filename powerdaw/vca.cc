@@ -99,7 +99,9 @@ Restore (std::vector<std::shared_ptr<AutomationList> > const& lists, std::vector
 {
 	for (size_t i = 0; i < lists.size (); ++i) {
 		if (lists[i] && states[i]) {
+			const AutoState mode = lists[i]->automation_state (); // Write isn't in the state
 			lists[i]->set_state (*states[i], PBD::Stateful::current_state_version);
+			lists[i]->set_automation_state (mode);
 		}
 	}
 }

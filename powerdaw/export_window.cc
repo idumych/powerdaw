@@ -304,7 +304,10 @@ StartExport (BMessenger window, ExportJob const& job)
 		SendError (window, "Stop recording before you export.");
 		return;
 	}
-	StopTransport (session); // a take that was ended while rolling on isn't in a region yet
+	if (!StopTransport (session)) { // a take that was ended while rolling on isn't in a region yet
+		SendError (window, kStillWriting);
+		return;
+	}
 	std::unique_ptr<Exporter> exporter (new Exporter (session));
 	std::string error = exporter->Prepare (job);
 	if (!error.empty ()) {
@@ -613,8 +616,8 @@ void
 ExportWindow::FormChanged ()
 {
 	/* a time that wasn't edited stays exact to the sample */
-	const bool new_start = TimeText (_start, _rate) != _from->Text ();
-	const bool new_end   = TimeText (_end, _rate) != _to->Text ();
+	const bool new_start = _start < 0 || TimeText (_start, _rate) != _from->Text ();
+	const bool new_end   = _end < 0 || TimeText (_end, _rate) != _to->Text ();
 	if (new_start) {
 		_start = ParseTime (_from->Text (), _rate);
 	}

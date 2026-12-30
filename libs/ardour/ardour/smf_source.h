@@ -74,6 +74,8 @@ public:
 
 	static bool safe_midi_file_extension (const std::string& path);
 	static bool valid_midi_file (const std::string& path);
+	/* the file on disk is older than what is in memory */
+	bool write_failed () const { return _write_failed; }
 
 	void prevent_deletion ();
 	void set_path (const std::string& newpath);
@@ -91,6 +93,7 @@ public:
 
   private:
 	bool _open;
+	bool _write_failed = false;
 	Temporal::Beats   _last_ev_time_beats;
 	samplepos_t       _last_ev_time_samples;
 	/** end time (start + duration) of last call to read_unlocked */

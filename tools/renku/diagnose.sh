@@ -56,7 +56,7 @@ private () {
 	# be left alone.
 	sed -e 's/\x1b\[[0-9;]*m//g' -e '/Serial Number/d' -e 's|/boot/home/config/non-packaged|<non-packaged>|g' \
 	    -e 's|/boot/system|\x01boot/system|g' -e 's|/dev/|\x01dev/|g' -e 's|/packages/|\x01packages/|g' \
-	    -e 's#file:///.*#<a path>#' -e 's#\(^\|[^A-Za-z0-9_.>/\x01]\)/[A-Za-z0-9_].*#\1<a path>#' -e 's|\x01|/|g'
+	    -e 's#file:///.*#<a path>#' -e 's#\(^\|[^A-Za-z0-9_.>/\x01]\)/[^ /\x01].*#\1<a path>#' -e 's|\x01|/|g'
 }
 
 title () {

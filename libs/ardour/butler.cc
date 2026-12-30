@@ -294,14 +294,16 @@ Butler::thread_work ()
 				continue;
 			}
 
-			tl->push_back ([tr, &disk_work_outstanding]() {
+			tl->push_back ([tr]() {
 				switch (tr->do_refill ()) {
 					case 0:
 						//DEBUG_TRACE (DEBUG::Butler, string_compose ("\ttrack refill done %1\n", tr->name()));
 						break;
 					case -1:
-						DEBUG_TRACE (DEBUG::Butler, string_compose ("\ttrack refill unfinished %1\n", tr->name ()));
-						disk_work_outstanding = true;
+						/* it can't be read. Trying again at once would never end if the file is
+						 * gone, and then nothing could stop this thread: the next cycle asks again.
+						 */
+						DEBUG_TRACE (DEBUG::Butler, string_compose ("\ttrack refill failed %1\n", tr->name ()));
 						break;
 					default:
 						error << string_compose (_("Butler read ahead failure on dstream %1"), tr->name ()) << endmsg;

@@ -351,7 +351,10 @@ write_audio_data_to_new_files (ImportableSource* source, ImportStatus& status, v
 
 		for (chn = 0; chn < channels; ++chn) {
 			if ((afs = std::dynamic_pointer_cast<AudioFileSource>(newfiles[chn])) != 0) {
-				afs->write (channel_data[chn].get(), nfread);
+				if (afs->write (channel_data[chn].get(), nfread) != nfread) {
+					error << string_compose (_("Import: could not write to %1"), afs->path ()) << endmsg;
+					status.cancel = true; // the disk is full: without this the rest would be missing
+				}
 			}
 		}
 

@@ -45,8 +45,6 @@ enum {
 	kMsgAutosave       = 'Nasv',
 	kMsgSetBackend     = 'Sbkn', // "name": audio backend for the next session
 	kMsgRunSlot        = 'Rslt', // there are calls to run
-	kMsgSessionChanged = 'Sses', // to windows: session opened or closed
-	kMsgRoutesChanged  = 'Srts', // to windows: tracks added or removed
 	kMsgWindowClosed   = 'Wcls', // "which": 'edit' or 'mixr'
 };
 
@@ -118,16 +116,15 @@ private:
 	void ShowStart ();
 	void ShowEditor ();
 	void ShowMixer ();
-	void Broadcast (uint32 what);
 	void AddRecent (const std::string& folder);
 	void LoadSettings ();
 	void SaveSettings ();
 	void MediaServerChanged (uint32 what);
 
 	BeEventLoop       _loop;
+	std::pair<team_id, team_id> _media_teams { -1, -1 }; // when the engine was started
 	ARDOUR::Session*  _session;
 	std::string       _session_folder;
-	PBD::ScopedConnectionList _session_connections;
 
 	StartWindow*  _start;
 	EditorWindow* _editor;
@@ -141,7 +138,9 @@ private:
 };
 
 /* On the app thread: stop the transport and wait until what was recorded is in regions.
- * Exporting or closing the session before that throws the take away. */
-void StopTransport (ARDOUR::Session*);
+ * Exporting or closing the session before that throws the take away. False if it takes too
+ * long: the disk is slow, or the sound card has stopped. */
+bool StopTransport (ARDOUR::Session*);
+static const char* const kStillWriting = "PowerDAW is still writing the last recording. Try again in a moment.";
 
 std::string SessionDisplayName (const std::string& folder);

@@ -116,6 +116,8 @@ public:
 			Session* session = App::Get ()->Session ();
 			if (session && session->path () == folder) {
 				Save (session, name == session->snap_name () ? "" : name);
+			} else {
+				Warn ("The snapshot was not saved: another session is open now.");
 			}
 		});
 		Quit ();
@@ -184,7 +186,9 @@ AddSaveItems (BMenu* file, Session* session)
 bool
 MoveUnusedFiles (Session* session, CleanupReport& report)
 {
-	StopTransport (session);
+	if (!StopTransport (session)) {
+		return false;
+	}
 	ClosePianoRolls ();
 	ClearClipboard ();
 
@@ -371,7 +375,10 @@ SaveAs (Session* session, BMessage const* msg)
 		Warn ("The copy can't go into the folder of the session itself. Choose another place.");
 		return;
 	}
-	StopTransport (session);
+	if (!StopTransport (session)) {
+		Warn (kStillWriting);
+		return;
+	}
 
 	Progress      progress;
 	SaveAsWindow* window = new SaveAsWindow (progress);

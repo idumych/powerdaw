@@ -928,6 +928,8 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 	const int64_t save_start_time = g_get_monotonic_time();
 #endif
 
+	bool midi_failed = false;
+
 	/* tell sources we're saving first, in case they write out to a new file
 	 * which should be saved with the state rather than the old one */
 	for (SourceMap::const_iterator i = sources.begin(); i != sources.end(); ++i) {
@@ -945,6 +947,8 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 		} catch (Evoral::SMF::FileError& e) {
 			error << string_compose ("Could not write to MIDI file %1; MIDI data not saved.", e.file_name ()) << endmsg;
 		}
+		std::shared_ptr<SMFSource> smf = std::dynamic_pointer_cast<SMFSource> (i->second);
+		midi_failed |= smf && smf->write_failed () && !smf->length ().is_zero ();
 	}
 
 	PBD::Unwinder<bool> uw (LV2Plugin::force_state_save, for_archive);
@@ -1025,6 +1029,11 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 			}
 			return -1;
 		}
+	}
+
+	if (midi_failed) {
+		/* the rest is saved; the session stays changed, and the user must know */
+		return -1;
 	}
 
 	//Mixbus auto-backup mechanism
@@ -4561,7 +4570,9 @@ Session::cleanup_sources (CleanupReport& rep)
 		 * keep it in place for all platforms.
 		 */
 
-		fs->close ();
+		if (!capture_sources.count (i->second)) { // those stay open for the next take
+			fs->close ();
+		}
 
 		if (fs->is_stub()) {
 			++i;
@@ -6026,6 +6037,7 @@ Session::save_as (SaveAs& saveas)
 		}
 		_path = old_path;
 		_name = old_name;
+		_writable = exists_and_writable (_path);
 		set_snapshot_name (old_snapshot);
 		(*_session_dir) = old_sd;
 		config.set_audio_search_path (old_config_search_path[DataType::AUDIO]);

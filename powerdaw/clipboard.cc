@@ -165,12 +165,13 @@ PiecesOf (Area const& area)
 			if (!copy) {
 				continue;
 			}
+			copy->set_locked (false); // or it can't be cut
 			copy->set_position (r->position ());
 			if (from < area.start) {
-				copy->trim_front (timepos_t (area.start));
+				copy->cut_front (timepos_t (area.start));
 			}
 			if (to > area.end) {
-				copy->trim_end (timepos_t (area.end));
+				copy->cut_end (timepos_t (area.end));
 			}
 			const samplepos_t at = std::max (from, area.start);
 			out.push_back ({ copy, track, at - area.start, std::max (Temporal::Beats (), timepos_t (at).beats () - first) });
