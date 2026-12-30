@@ -99,6 +99,12 @@ Dress (BView* v)
 	}
 	v->SetLowColor (field ? kRaised : kPanel);
 	v->SetHighColor (kText);
+	/* a slider draws in a bitmap whose view took the system's colours when it was attached */
+	BSlider* slider = dynamic_cast<BSlider*> (v);
+	if (slider && slider->OffscreenView () && slider->OffscreenView ()->LockLooper ()) {
+		slider->OffscreenView ()->SetLowColor (kPanel);
+		slider->OffscreenView ()->UnlockLooper ();
+	}
 	for (BView* child = v->ChildAt (0); child; child = child->NextSibling ()) {
 		Dress (child);
 	}
@@ -113,6 +119,7 @@ DrawBar (BSlider* s, rgb_color fill)
 	BView* v = s->OffscreenView ();
 	BRect  r = s->BarFrame ();
 	v->PushState ();
+	v->FillRect (r, B_SOLID_LOW); // BSlider::Draw () leaves the bar's frame to DrawBar ()
 	v->SetDrawingMode (B_OP_ALPHA);
 	if (s->Orientation () == B_VERTICAL) {
 		r.InsetBy (std::max (0.f, floorf ((r.Width () - 4) / 2)), 0);
