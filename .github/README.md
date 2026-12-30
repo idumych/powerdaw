@@ -5,13 +5,15 @@
 A native digital audio workstation for Renku OS: [Ardour](https://ardour.org)'s engine with a
 BeAPI interface, playing and recording through the Media Kit and routed in Cortex.
 
-> **[Download PowerDAW 0.1.1](https://github.com/idumych/powerdaw/releases/tag/v0.1.1)** for Renku OS:
-> `pkgman install ./powerdaw-0.1.1-1-x86_64.hpkg`, then Deskbar ▸ Applications ▸ PowerDAW.
+> **[Download PowerDAW 0.2.0](https://github.com/idumych/powerdaw/releases/tag/v0.2.0)** for Renku OS:
+> `pkgman install ./powerdaw-0.2.0-1-x86_64.hpkg`, then Deskbar ▸ Applications ▸ PowerDAW.
 > The arm64 package has only been tried in an emulator.
 
 ![Audio tracks, a synth track with its notes, and a volume curve](../powerdaw/shots/05-synth-and-automation.png)
 
 ![The mixer](../powerdaw/shots/06-mixer.png)
+
+![View ▸ Modern look: the 3D stage over the timeline, with the track inspector](../powerdaw/shots/07-modern-look.png)
 
 **An early release.** On Renku OS x86_64 it records and edits audio and MIDI, mixes with buses,
 sends, LV2, VST3 and LADSPA plugins and automation, imports audio files, and exports to WAV, FLAC, Ogg and
