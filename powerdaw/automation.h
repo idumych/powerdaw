@@ -43,6 +43,7 @@ public:
 	void KeyDown (const char*, int32) override;
 	void KeyUp (const char*, int32) override;
 	void MessageReceived (BMessage*) override;
+	void SetValue (int32) override;
 	void DrawBar () override;
 	void DrawThumb () override;
 	BRect ThumbFrame () const override;

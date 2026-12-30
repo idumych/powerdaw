@@ -6,6 +6,7 @@
 #include "automation.h"
 #include "recording.h"
 #include "groups.h"
+#include "look.h"
 #include "routing.h"
 #include "plugins.h"
 #include "vca.h"
@@ -29,6 +30,7 @@
 #include "ardour/meter.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
+#include "ardour/track.h"
 #include "ardour/utils.h"
 
 using namespace ARDOUR;
@@ -39,6 +41,7 @@ enum {
 	kMsgMixPan   = 'Mpan',
 	kMsgMixMute  = 'Mmut',
 	kMsgMixSolo  = 'Msol',
+	kMsgMixRec   = 'Mrec',
 	kMsgNarrow   = 'Mnar',
 };
 
@@ -69,8 +72,12 @@ public:
 		}
 	}
 
-	void Draw (BRect) override
+	void Draw (BRect update) override
 	{
+		if (look::Modern ()) {
+			DrawModern (update);
+			return;
+		}
 		BRect b = Bounds ();
 		SetHighColor (30, 30, 30);
 		FillRect (b);
@@ -92,6 +99,28 @@ public:
 	}
 
 private:
+	void DrawModern (BRect update)
+	{
+		BRect b = Bounds ();
+		SetHighColor (Parent ()->ViewColor ());
+		FillRect (update);
+		SetDrawingMode (B_OP_ALPHA);
+		look::FillRound (this, b, 4, look::kLine);
+		uint32 n = _n ? std::min<uint32> (_n, 2) : 1;
+		float  w = (b.Width () - 1) / n;
+		for (uint32 i = 0; i < _n && i < 2; ++i) {
+			float frac = std::isinf (_level[i]) ? 0 : std::max (0.f, std::min (1.f, (_level[i] + 60.f) / 66.f));
+			BRect bar (floorf (b.left + 2 + i * w), b.bottom - 1 - frac * (b.Height () - 3), floorf (b.left + (i + 1) * w) - 1, b.bottom - 2);
+			if (frac > 0) {
+				look::FillRound (this, bar, 2, _level[i] > 0 ? look::kRecord : _level[i] > -6 ? look::kWarn : make_color (61, 220, 151));
+			}
+		}
+		float y = floorf (b.bottom - (60.f / 66.f) * (b.Height () - 2));
+		SetHighColor (look::kMuted);
+		StrokeLine (BPoint (b.left + 1, y), BPoint (b.right - 1, y));
+		SetDrawingMode (B_OP_COPY);
+	}
+
 	uint32 _n;
 	float  _level[2];
 };
@@ -107,7 +136,9 @@ public:
 		, _route (route)
 		, _target (target)
 		, _last_user (0)
+		, _rec (NULL)
 	{
+		const bool modern = look::Modern ();
 		SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 
 		_name = NewRouteName (route);
@@ -128,6 +159,8 @@ public:
 			_pan->SetExplicitMinSize (BSize (kNarrow, B_SIZE_UNSET));
 			_pan->SetExplicitMaxSize (BSize (kNarrow, B_SIZE_UNSET));
 			_pan->SetToolTip ("Pan");
+		} else if (modern) {
+			_pan->SetToolTip ("Pan");
 		} else {
 			_pan->SetLimitLabels ("L", "R");
 		}
@@ -136,7 +169,7 @@ public:
 		_gain = new TouchSlider ("fader", NULL, Msg (kMsgMixGain, index), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
 		_gain->SetModificationMessage (Msg (kMsgMixGain, index));
 		_gain->SetControl (route->gain_control ());
-		if (!narrow) {
+		if (!narrow && !modern) {
 			_gain->SetLimitLabels ("-inf", "+6 dB");
 		}
 		_gain->SetExplicitMinSize (BSize (B_SIZE_UNSET, 160));
@@ -144,28 +177,47 @@ public:
 		_meter = new MeterView ();
 		_db    = new BStringView ("db", "0.0 dB");
 		_db->SetAlignment (B_ALIGN_CENTER);
+		if (modern) {
+			_db->SetFont (be_fixed_font);
+		}
 
-		_mute = Toggle ("mute", narrow ? "M" : "Mute", kMsgMixMute, index);
-		_solo = Toggle ("solo", narrow ? "S" : "Solo", kMsgMixSolo, index);
+		_mute = Toggle ("mute", narrow || modern ? "M" : "Mute", kMsgMixMute, index, look::Button::Mute);
+		_solo = Toggle ("solo", narrow || modern ? "S" : "Solo", kMsgMixSolo, index);
 		if (route->is_master ()) {
 			_solo->SetEnabled (false);
 		}
+		std::vector<BButton*> buttons = { _mute, _solo };
+		if (modern && std::dynamic_pointer_cast<Track> (route)) {
+			_rec = Toggle ("rec", "Record", kMsgMixRec, index, look::Button::Record, look::Button::Dot);
+			_rec->SetToolTip ("Record");
+			buttons.push_back (_rec);
+		}
 
-		if (narrow) {
+		if (narrow || modern) {
 			_mute->SetToolTip ("Mute");
 			_solo->SetToolTip ("Solo");
-			for (BButton* b : { _mute, _solo }) {
-				b->SetExplicitSize (BSize (kNarrow / 2 - 1, B_SIZE_UNSET));
+		}
+		for (BButton* b : buttons) {
+			if (narrow) {
+				b->SetExplicitSize (BSize ((kNarrow + 2) / buttons.size () - 2, modern ? 26 : B_SIZE_UNSET));
+			} else if (modern) {
+				b->SetExplicitMinSize (BSize (20, 28));
+				b->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, 28));
 			}
 		}
 
+		BGroupLayout*           row;
 		BLayoutBuilder::Group<> layout (this, B_VERTICAL, B_USE_SMALL_SPACING);
-		layout.SetInsets (narrow ? 4 : B_USE_SMALL_SPACING, B_USE_SMALL_SPACING).Add (_name);
-		if (!narrow) {
+		/* the modern look's colour bar is above the name */
+		layout.SetInsets (narrow ? 4 : B_USE_SMALL_SPACING, modern ? 10 : B_USE_SMALL_SPACING, narrow ? 4 : B_USE_SMALL_SPACING, B_USE_SMALL_SPACING).Add (_name);
+		/* the modern look's strips are PowerMix's: the routing is in the track's settings */
+		if (!narrow && !modern) {
 			layout.Add (NewRoutingView (route))
 				.Add (NewMonitorMenu (route))
-				.Add (NewGroupsView (route))
-				.Add (_processors);
+				.Add (NewGroupsView (route));
+		}
+		if (_processors) {
+			layout.Add (_processors);
 		}
 		layout.Add (_pan)
 			.AddGroup (B_HORIZONTAL, B_USE_SMALL_SPACING)
@@ -179,7 +231,11 @@ public:
 			.AddGroup (B_HORIZONTAL, 2)
 				.Add (_mute)
 				.Add (_solo)
+				.GetLayout (&row)
 			.End ();
+		if (_rec) {
+			row->AddView (_rec);
+		}
 		SetExplicitMaxSize (BSize (narrow ? kNarrow + 9 : 130, B_SIZE_UNLIMITED));
 		Sync ();
 	}
@@ -191,15 +247,40 @@ public:
 		_gain->SetTarget (_target);
 		_mute->SetTarget (_target);
 		_solo->SetTarget (_target);
+		if (_rec) {
+			_rec->SetTarget (_target);
+		}
+	}
+
+	/* after the controls have taken the system's colours in their AttachedToWindow () */
+	void AllAttached () override
+	{
+		BView::AllAttached ();
+		look::Dress (this);
 	}
 
 	void Draw (BRect) override
 	{
+		if (look::Modern ()) {
+			BRect b = Bounds ();
+			SetHighColor (look::RouteColor (*_route));
+			FillRect (BRect (b.left, b.top, b.right - 1, b.top + 3));
+			SetHighColor (look::kLine);
+			StrokeLine (b.RightTop (), b.RightBottom ());
+			return;
+		}
 		SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 	}
 
-	void MouseDown (BPoint where) override { RouteMenu (this, where, _route); }
+	void MouseDown (BPoint where) override
+	{
+		RouteMenu (this, where, _route);
+		/* for a window that shows the selected track's settings */
+		BMessage selected (kMsgRouteSelected);
+		selected.AddString ("route", _route->id ().to_s ().c_str ());
+		Window ()->PostMessage (&selected);
+	}
 
 	void UserChanged () { _last_user = system_time (); }
 
@@ -246,6 +327,9 @@ public:
 		if (system_time () - _last_user > 500000) {
 			Set (_mute, _route->mute_control ()->get_value () > 0);
 			Set (_solo, _route->solo_control ()->get_value () > 0);
+			if (_rec) {
+				Set (_rec, std::static_pointer_cast<Track> (_route)->rec_enable_control ()->get_value () > 0);
+			}
 		}
 	}
 
@@ -261,9 +345,10 @@ private:
 		return m;
 	}
 
-	BButton* Toggle (const char* name, const char* label, uint32 what, int32 index)
+	BButton* Toggle (const char* name, const char* label, uint32 what, int32 index,
+	                 look::Button::Kind kind = look::Button::Plain, look::Button::Icon icon = look::Button::NoIcon)
 	{
-		BButton* b = new BButton (name, label, Msg (what, index));
+		BButton* b = new look::Button (name, label, Msg (what, index), kind, icon);
 		b->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 		return b;
 	}
@@ -286,15 +371,18 @@ private:
 	BStringView* _db;
 	BButton*     _mute;
 	BButton*     _solo;
+	BButton*     _rec; // in the modern look, on tracks
 };
 
 static const char* const kNarrowSetting = "narrow_strips";
 
-MixerWindow::MixerWindow (ARDOUR::Session* session)
-	: BWindow (BRect (120, 120, 700, 520), "Mixer", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
+MixerView::MixerView (ARDOUR::Session* session)
+	: BView ("mixer", 0)
 	, _session (session)
 	, _runner (NULL)
+	, _narrow (App::Get ()->Settings ().GetBool (kNarrowSetting, false))
 {
+	SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 	BGroupView* strips = new BGroupView (B_HORIZONTAL, 0);
 	_strips = strips->GroupLayout ();
 	_strips->AddView (NewVcaStrips (session)); // behind the others
@@ -303,45 +391,63 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 	BScrollView* scroll = new BScrollView ("strips", strips, 0, true, false, B_NO_BORDER);
 	scroll->SetExplicitMinSize (BSize (170, B_SIZE_UNSET));
 	_hscroll = scroll->ScrollBar (B_HORIZONTAL);
-	BMenuBar* bar  = new BMenuBar ("menu");
-	BMenu*    view = new BMenu ("View");
-	view->AddItem (_narrow = new BMenuItem ("Narrow strips", new BMessage (kMsgNarrow)));
-	_narrow->SetMarked (App::Get ()->Settings ().GetBool (kNarrowSetting, false));
-	bar->AddItem (view);
-	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
-		.Add (bar)
-		.AddGroup (B_HORIZONTAL, 0)
-			.Add (scroll)
-			.Add (new BSeparatorView (B_VERTICAL))
-			.AddGroup (B_VERTICAL, 0)
-				.AddGroup (B_HORIZONTAL, 0)
-					.GetLayout (&_master)
-				.End ()
-				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
+	BLayoutBuilder::Group<> (this, B_HORIZONTAL, 0)
+		.Add (scroll)
+		.Add (new BSeparatorView (B_VERTICAL))
+		.AddGroup (B_VERTICAL, 0)
+			.AddGroup (B_HORIZONTAL, 0)
+				.GetLayout (&_master)
 			.End ()
+			.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 		.End ();
-
-	BRect saved;
-	if (App::Get ()->Settings ().FindRect ("mixer_frame", &saved) == B_OK) {
-		MoveTo (saved.LeftTop ());
-		ResizeTo (saved.Width (), saved.Height ());
-	}
 	Rebuild ();
-	if (!saved.IsValid ()) { // the first time, wide enough for every strip
-		ResizeTo (_strips->MinSize ().width + _master->MinSize ().width, Bounds ().Height ());
-	}
-	MoveOnScreen (); // and never wider than the screen
-	BMessage pulse (kMsgMixPulse);
-	_runner = new BMessageRunner (BMessenger (this), &pulse, 50000); // 20 Hz
 }
 
-MixerWindow::~MixerWindow ()
+MixerView::~MixerView ()
 {
 	delete _runner;
 }
 
 void
-MixerWindow::Rebuild ()
+MixerView::AttachedToWindow ()
+{
+	BView::AttachedToWindow ();
+	BMessage pulse (kMsgMixPulse);
+	delete _runner;
+	_runner = new BMessageRunner (BMessenger (this), &pulse, 50000); // 20 Hz
+}
+
+void
+MixerView::AllAttached ()
+{
+	BView::AllAttached ();
+	look::Dress (this);
+}
+
+void
+MixerView::DetachedFromWindow ()
+{
+	delete _runner;
+	_runner = NULL;
+	BView::DetachedFromWindow ();
+}
+
+float
+MixerView::FullWidth () const
+{
+	return _strips->MinSize ().width + _master->MinSize ().width;
+}
+
+void
+MixerView::SetNarrow (bool narrow)
+{
+	_narrow = narrow;
+	RunInApp ([narrow] { App::Get ()->Settings ().SetBool (kNarrowSetting, narrow); });
+	Rebuild ();
+}
+
+void
+MixerView::Rebuild ()
 {
 	for (MixerStrip* s : _strip_views) {
 		_old.Add (s);
@@ -350,7 +456,7 @@ MixerWindow::Rebuild ()
 	_routes = SortedRoutes (_session, true);
 	int32 index = 0;
 	for (auto const& r : _routes) {
-		MixerStrip* s = new MixerStrip (r, index, this, _narrow->IsMarked () && !r->is_master ());
+		MixerStrip* s = new MixerStrip (r, index, this, _narrow && !r->is_master ());
 		if (r->is_master ()) {
 			_master->AddView (s);
 		} else {
@@ -362,7 +468,7 @@ MixerWindow::Rebuild ()
 }
 
 void
-MixerWindow::UpdateScrollBar ()
+MixerView::UpdateScrollBar ()
 {
 	float width   = _strips->MinSize ().width;
 	float visible = _strips->Owner ()->Bounds ().Width ();
@@ -372,7 +478,7 @@ MixerWindow::UpdateScrollBar ()
 }
 
 void
-MixerWindow::MessageReceived (BMessage* msg)
+MixerView::MessageReceived (BMessage* msg)
 {
 	switch (msg->what) {
 		case kMsgMixPulse:
@@ -386,18 +492,11 @@ MixerWindow::MessageReceived (BMessage* msg)
 			}
 			break;
 
-		case kMsgNarrow: {
-			const bool narrow = !_narrow->IsMarked ();
-			_narrow->SetMarked (narrow);
-			RunInApp ([narrow] { App::Get ()->Settings ().SetBool (kNarrowSetting, narrow); });
-			Rebuild ();
-			break;
-		}
-
 		case kMsgMixGain:
 		case kMsgMixPan:
 		case kMsgMixMute:
-		case kMsgMixSolo: {
+		case kMsgMixSolo:
+		case kMsgMixRec: {
 			int32 index = -1;
 			msg->FindInt32 ("index", &index);
 			if (index < 0 || index >= (int32)_strip_views.size ()) {
@@ -432,6 +531,12 @@ MixerWindow::MessageReceived (BMessage* msg)
 					RunInApp ([c, value] { SetAutomated (c, value); });
 					c.reset ();
 					break;
+				case kMsgMixRec:
+					if (std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (s->route ())) {
+						c     = t->rec_enable_control ();
+						value = on == B_CONTROL_ON;
+					}
+					break;
 			}
 			if (c) {
 				RunInApp ([c, value] { c->set_value (value, PBD::Controllable::UseGroup); });
@@ -440,8 +545,44 @@ MixerWindow::MessageReceived (BMessage* msg)
 		}
 
 		default:
-			BWindow::MessageReceived (msg);
+			BView::MessageReceived (msg);
 	}
+}
+
+MixerWindow::MixerWindow (ARDOUR::Session* session)
+	: BWindow (BRect (120, 120, 700, 520), "Mixer", B_DOCUMENT_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
+	, _session (session)
+	, _view (new MixerView (session))
+{
+	BMenuBar* bar  = new BMenuBar ("menu");
+	BMenu*    view = new BMenu ("View");
+	view->AddItem (_narrow = new BMenuItem ("Narrow strips", new BMessage (kMsgNarrow)));
+	_narrow->SetMarked (_view->Narrow ());
+	bar->AddItem (view);
+	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
+		.Add (bar)
+		.Add (_view);
+
+	BRect saved;
+	if (App::Get ()->Settings ().FindRect ("mixer_frame", &saved) == B_OK) {
+		MoveTo (saved.LeftTop ());
+		ResizeTo (saved.Width (), saved.Height ());
+	}
+	if (!saved.IsValid ()) { // the first time, wide enough for every strip
+		ResizeTo (_view->FullWidth (), Bounds ().Height ());
+	}
+	MoveOnScreen (); // and never wider than the screen
+}
+
+void
+MixerWindow::MessageReceived (BMessage* msg)
+{
+	if (msg->what == kMsgNarrow) {
+		_narrow->SetMarked (!_narrow->IsMarked ());
+		_view->SetNarrow (_narrow->IsMarked ());
+		return;
+	}
+	BWindow::MessageReceived (msg);
 }
 
 void

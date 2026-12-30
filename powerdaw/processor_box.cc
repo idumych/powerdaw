@@ -3,6 +3,7 @@
  * mixer strip. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "app.h"
+#include "look.h"
 #include "plugins.h"
 #include "sidechain.h"
 #include "undo.h"
@@ -84,11 +85,24 @@ public:
 	{
 		float size = floorf (std::min (frame.Height () - 4, 9.f));
 		float top  = floorf (frame.top + (frame.Height () - size) / 2);
-		return BRect (frame.left + 3, top, frame.left + 3 + size, top + size);
+		const float left = frame.left + (look::Modern () ? 6 : 3);
+		return BRect (left, top, left + size, top + size);
+	}
+
+	void Update (BView* owner, const BFont* font) override
+	{
+		BStringItem::Update (owner, font);
+		if (look::Modern ()) {
+			SetHeight (Height () + 6); // room around the rounded row
+		}
 	}
 
 	void DrawItem (BView* owner, BRect frame, bool) override
 	{
+		if (look::Modern ()) {
+			DrawModern (owner, frame);
+			return;
+		}
 		rgb_color back = ui_color (IsSelected () ? B_LIST_SELECTED_BACKGROUND_COLOR : B_LIST_BACKGROUND_COLOR);
 		rgb_color text = ui_color (IsSelected () ? B_LIST_SELECTED_ITEM_TEXT_COLOR : B_LIST_ITEM_TEXT_COLOR);
 		owner->SetHighColor (back);
@@ -111,6 +125,34 @@ public:
 		owner->SetHighColor (text);
 		owner->SetLowColor (back);
 		owner->DrawString (label, BPoint (x, floorf (frame.top + (frame.Height () + fh.ascent - fh.descent) / 2)));
+	}
+
+	/* a small rounded row, a dot for the lamp */
+	void DrawModern (BView* owner, BRect frame)
+	{
+		owner->SetHighColor (look::kPanel);
+		owner->FillRect (frame);
+		owner->PushState ();
+		owner->SetDrawingMode (B_OP_ALPHA);
+		BRect row (frame.left, frame.top + 2, frame.right, frame.bottom - 2);
+		look::FillRound (owner, row, 5, IsSelected () ? look::kAccentDim : look::kLine);
+		if (IsSelected ()) {
+			look::StrokeRound (owner, row, 5, look::kAccentLine);
+		}
+		BRect lamp = Lamp (frame);
+		if (!fader) {
+			owner->SetHighColor (enabled ? make_color (61, 220, 151) : look::kBorder);
+			owner->FillEllipse (lamp.InsetByCopy (1, 1));
+		}
+		font_height fh;
+		owner->GetFontHeight (&fh);
+		BString label (Text ());
+		float   x = lamp.right + 5;
+		owner->TruncateString (&label, B_TRUNCATE_END, row.right - x - 4);
+		owner->SetDrawingMode (B_OP_OVER);
+		owner->SetHighColor (!enabled ? look::kMuted : fader ? look::kSoft : look::kText);
+		owner->DrawString (label, BPoint (x, floorf (frame.top + (frame.Height () + fh.ascent - fh.descent) / 2)));
+		owner->PopState ();
 	}
 
 	static std::string Label (ProcessorPtr p)
@@ -239,6 +281,10 @@ public:
 
 	void Draw (BRect update) override
 	{
+		if (look::Modern ()) { // the rows are raised, not the list
+			SetHighColor (look::kPanel);
+			FillRect (update);
+		}
 		BListView::Draw (update);
 		if (_drop >= 0) {
 			BRect b = Bounds ();
@@ -391,11 +437,14 @@ ProcessorBox::ProcessorBox (std::shared_ptr<Route> route)
 {
 	SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 	_list = new ProcessorListView (route);
-	BScrollView* scroll = new BScrollView ("processors_scroll", _list, 0, false, true);
+	BScrollView* scroll = new BScrollView ("processors_scroll", _list, 0, false, true, look::Modern () ? B_NO_BORDER : B_FANCY_BORDER);
 	font_height  fh;
 	be_plain_font->GetHeight (&fh);
 	scroll->SetExplicitMinSize (BSize (50, 5 * ceilf (fh.ascent + fh.descent + fh.leading + 4)));
-	_add = new BButton ("add_plugin", "Add plugin…", new BMessage (kMsgAddPlugin));
+	if (look::Modern ()) { // the fader gets the rest
+		scroll->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, 4 * ceilf (fh.ascent + fh.descent + fh.leading + 10)));
+	}
+	_add = new look::Button ("add_plugin", "Add plugin…", new BMessage (kMsgAddPlugin));
 	_add->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 	BLayoutBuilder::Group<> (this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.Add (scroll)

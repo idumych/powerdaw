@@ -221,15 +221,20 @@ private:
 	BString                        _name, _kind, _db, _pan_text; // drawn at the top
 };
 
-/* Window ▸ Mixer: one strip per track, then the master bus. */
-class MixerWindow : public BWindow
+/* mixer_window.cc: one strip per track, then the master bus. Works in any window; updates
+ * itself 20 times a second while it is in one. */
+class MixerView : public BView
 {
 public:
-	MixerWindow (ARDOUR::Session*);
-	~MixerWindow ();
+	MixerView (ARDOUR::Session*);
+	~MixerView ();
+	void AttachedToWindow () override;
+	void AllAttached () override;
+	void DetachedFromWindow () override;
 	void MessageReceived (BMessage*) override;
-	void DispatchMessage (BMessage*, BHandler*) override;
-	bool QuitRequested () override;
+	bool Narrow () const { return _narrow; }
+	void SetNarrow (bool); // and saves it
+	float FullWidth () const; // with every strip in view
 
 private:
 	void Rebuild ();
@@ -243,5 +248,20 @@ private:
 	std::vector<MixerStrip*> _strip_views;
 	OldViews         _old;
 	RouteVector      _routes;
+	bool             _narrow; // without routing, monitoring, groups and plugins
+};
+
+/* Window ▸ Mixer: a MixerView. */
+class MixerWindow : public BWindow
+{
+public:
+	MixerWindow (ARDOUR::Session*);
+	void MessageReceived (BMessage*) override;
+	void DispatchMessage (BMessage*, BHandler*) override;
+	bool QuitRequested () override;
+
+private:
+	ARDOUR::Session* _session;
+	MixerView*       _view;
 	BMenuItem*       _narrow; // View ▸ Narrow strips
 };
