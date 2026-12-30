@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "vca.h"
+#include "look.h"
 #include "app.h"
 #include "automation.h"
 #include "routing.h"
@@ -388,12 +389,23 @@ public:
 		_gain = new TouchSlider ("fader", NULL, new BMessage (kMsgVcaGain), 0, 1000, B_VERTICAL, B_TRIANGLE_THUMB);
 		_gain->SetModificationMessage (new BMessage (kMsgVcaGain));
 		_gain->SetControl (v->gain_control ());
-		_gain->SetLimitLabels ("-inf", "+6 dB");
 		_gain->SetExplicitMinSize (BSize (B_SIZE_UNSET, 160));
 		_db = new BStringView ("db", "0.0 dB");
 		_db->SetAlignment (B_ALIGN_CENTER);
-		_mute = new BButton ("mute", "Mute", new BMessage (kMsgVcaMute));
-		_solo = new BButton ("solo", "Solo", new BMessage (kMsgVcaSolo));
+		const bool modern = look::Modern ();
+		_mute = new look::Button ("mute", modern ? "M" : "Mute", new BMessage (kMsgVcaMute), look::Button::Mute);
+		_solo = new look::Button ("solo", modern ? "S" : "Solo", new BMessage (kMsgVcaSolo));
+		if (modern) { // as the mixer's strips
+			_db->SetFont (be_fixed_font);
+			_mute->SetToolTip ("Mute");
+			_solo->SetToolTip ("Solo");
+			for (BButton* b : { _mute, _solo }) {
+				b->SetExplicitMinSize (BSize (20, 28));
+				b->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, 28));
+			}
+		} else {
+			_gain->SetLimitLabels ("-inf", "+6 dB");
+		}
 		_mute->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 		_solo->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 
@@ -420,8 +432,19 @@ public:
 		_solo->SetTarget (this);
 	}
 
+	void AllAttached () override
+	{
+		BView::AllAttached ();
+		look::Dress (this);
+	}
+
 	void Draw (BRect) override
 	{
+		if (look::Modern ()) {
+			SetHighColor (look::kLine);
+			StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
+			return;
+		}
 		SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 	}
@@ -565,7 +588,15 @@ public:
 	{
 		BGroupView::AttachedToWindow ();
 		BMessage pulse (kMsgVcaPulse);
+		delete _runner;
 		_runner = new BMessageRunner (BMessenger (this), &pulse, 100000);
+	}
+
+	void DetachedFromWindow () override
+	{
+		delete _runner;
+		_runner = NULL;
+		BGroupView::DetachedFromWindow ();
 	}
 
 	void MessageReceived (BMessage* msg) override
