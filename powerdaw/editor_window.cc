@@ -1748,6 +1748,10 @@ void
 EditorWindow::SetView (int32 view)
 {
 	view = std::max<int32> (0, std::min<int32> (3, view));
+	/* made when first shown: its strips update 20 times a second */
+	if (view == 3 && !_mixer_slot->ChildAt (0)) {
+		static_cast<BGroupView*> (_mixer_slot)->GroupLayout ()->AddView (new MixerView (_session));
+	}
 	ShowIf (_stage, view <= 1);
 	ShowIf (_tracks_area, view == 1 || view == 2);
 	ShowIf (_mixer_slot, view == 3);

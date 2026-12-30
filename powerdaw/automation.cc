@@ -248,17 +248,6 @@ TouchSlider::MessageReceived (BMessage* msg)
 	BSlider::MessageReceived (msg);
 }
 
-/* look::DrawThumb () centres the thumb on the bar, outside what BSlider invalidates for a
- * triangle thumb when it moves */
-void
-TouchSlider::SetValue (int32 value)
-{
-	if (look::Modern () && value != Value ()) {
-		Invalidate ();
-	}
-	BSlider::SetValue (value);
-}
-
 void
 TouchSlider::DrawBar ()
 {
