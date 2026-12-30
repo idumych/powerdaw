@@ -1,0 +1,13 @@
+{
+  "name": "PowerDAW 0.1.1",
+  "style": "beos",
+  "title": ["Audited 13 times.", "Still standing."],
+  "subtitle": ["Thirteen rounds of bug hunting. Every", "serious find fixed before we shipped."],
+  "chips": [["40", "stress runs"], ["12,000", "random changes"], ["0", "crashes"]],
+  "footer": "No hangs, either  ·  Native on Renku OS",
+  "cards": [
+    {"path": "../shots/mixer-04-narrow-strips.png", "caption": "Narrow mixer", "crop": [294, 56, 990, 770], "x": 925, "y": 22, "width": 325, "angle": 3},
+    {"path": "../shots/regions-03-area.png", "caption": "Select an area", "crop": [58, 58, 1160, 640], "x": 572, "y": 52, "width": 440, "angle": -2},
+    {"path": "../shots/stress-02-done.png", "caption": "Stress test", "crop": [46, 92, 500, 385], "x": 690, "y": 345, "width": 440, "angle": 2}
+  ]
+}
