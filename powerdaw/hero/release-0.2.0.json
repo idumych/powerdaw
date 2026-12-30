@@ -1,0 +1,53 @@
+{
+  "name": "PowerDAW 0.2.0",
+  "style": "beos",
+  "title": [
+    "A new look.",
+    "Same engine."
+  ],
+  "subtitle": [
+    "View, Modern look: a dark interface with",
+    "a 3D stage. Classic stays the default."
+  ],
+  "chips": [
+    [
+      "Stage",
+      "drag to pan"
+    ],
+    [
+      "Inspector",
+      "per track"
+    ],
+    [
+      "Classic",
+      "still default"
+    ]
+  ],
+  "footer": "Renku OS x86_64 · arm64  ·  Ardour 9.12 engine",
+  "cards": [
+    {
+      "path": "../shots/classic-look.png",
+      "caption": "Classic (default)",
+      "x": 905,
+      "y": 40,
+      "width": 330,
+      "angle": 3
+    },
+    {
+      "path": "../shots/07-modern-look.png",
+      "caption": "Modern: stage + timeline",
+      "x": 545,
+      "y": 120,
+      "width": 450,
+      "angle": -1
+    },
+    {
+      "path": "../shots/modern-mixer.png",
+      "caption": "Modern mixer",
+      "x": 925,
+      "y": 380,
+      "width": 315,
+      "angle": 2
+    }
+  ]
+}
