@@ -1,0 +1,13 @@
+{
+  "name": "PowerDAW 0.2.1",
+  "style": "beos",
+  "title": ["Calf plug-ins,", "ready to play."],
+  "subtitle": ["Calf's 49 LV2 plug-ins for Renku, with", "MIDI side chains and a plug-in's outputs."],
+  "chips": [["Calf", "49 plug-ins"], ["MIDI", "side chain"], ["CPU", "flush to zero"]],
+  "footer": "Renku OS x86_64 · arm64  ·  Ardour 9.12 engine",
+  "cards": [
+    {"path": "../shots/plugin-outputs.png", "caption": "Outputs: pick a crossover band", "x": 930, "y": 40, "width": 320, "angle": 3},
+    {"path": "../shots/calf-analyzer.png", "caption": "Calf Analyzer, native window", "x": 540, "y": 130, "width": 470, "angle": -1},
+    {"path": "../shots/midi-side-chain.png", "caption": "Filterclavier played from MIDI", "x": 900, "y": 400, "width": 345, "angle": 2}
+  ]
+}
