@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <String.h>
 #include <Window.h>
 
 #include <map>
@@ -12,7 +13,7 @@
 
 #include "routing.h"
 
-namespace ARDOUR { class Session; class Route; }
+namespace ARDOUR { class Session; class Route; class Track; }
 
 class BButton;
 class BListView;
@@ -29,6 +30,10 @@ class AutomationLane;
 class LaneHeader;
 class TrackHeader;
 class MixerStrip;
+class StageView;
+class InspectorView;
+class TouchSlider;
+class ProcessorBox;
 
 typedef std::vector<std::shared_ptr<ARDOUR::Route> > RouteVector;
 
@@ -133,6 +138,9 @@ private:
 	void UpdateTitle ();
 	void DragTrack (int32 index, float screen_y, bool drop);
 	void ShowStart ();
+	void BuildModern (BView* bar, BButton* start, BButton* stop, BView* tracks);
+	void SetView (int32);
+	void SelectRoute (std::shared_ptr<ARDOUR::Route>);
 
 	ARDOUR::Session* _session;
 	BMessageRunner*  _runner;
@@ -156,6 +164,15 @@ private:
 	RouteVector      _routes;
 	uint64           _region_signature;
 	int64            _last_pos = 0; // of the playhead
+	/* the modern look's; NULL in the classic one */
+	StageView*       _stage       = NULL;
+	InspectorView*   _inspector   = NULL;
+	BView*           _tracks_area = NULL; // headers and timeline
+	BView*           _mixer_slot  = NULL;
+	BButton*         _views[4]    = {};   // Stage, Split, Timeline, Mixer
+	BStringView*     _bars        = NULL; // under the clock
+	std::shared_ptr<ARDOUR::Route> _selected;
+	std::shared_ptr<ARDOUR::Track> _region_track; // of the selected region, when last seen
 };
 
 /* The modern look's views, for the session window. All of them read the session at 25 Hz or
@@ -182,9 +199,26 @@ class InspectorView : public BView
 public:
 	InspectorView (ARDOUR::Session*);
 	void Select (std::shared_ptr<ARDOUR::Route>); // or NULL
+	std::shared_ptr<ARDOUR::Route> Selected () const { return _route; }
+	void Sync (); // from the window's pulse
+	void AttachedToWindow () override;
+	void MessageReceived (BMessage*) override;
+	void Draw (BRect) override;
 
 private:
-	ARDOUR::Session* _session;
+	ARDOUR::Session*               _session;
+	std::shared_ptr<ARDOUR::Route> _route;
+	TouchSlider*                   _gain;
+	TouchSlider*                   _pan;
+	BButton*                       _mute;
+	BButton*                       _solo;
+	BButton*                       _rec;
+	BGroupLayout*                  _plugins; // the route's ProcessorBox goes in here
+	BGroupLayout*                  _io;      // and its routing view
+	ProcessorBox*                  _box = NULL;
+	OldViews                       _old;
+	bigtime_t                      _last_user = 0;
+	BString                        _name, _kind, _db, _pan_text; // drawn at the top
 };
 
 /* Window ▸ Mixer: one strip per track, then the master bus. */
