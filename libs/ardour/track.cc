@@ -625,7 +625,9 @@ Track::collect_write_sources (std::set<std::shared_ptr<Source> >& to) const
 void
 Track::reset_write_sources (bool mark_write_complete)
 {
-	_disk_writer->reset_write_sources (mark_write_complete);
+	if (_disk_writer->get_captured_samples () == 0) { // else they are needed until the transport stops
+		_disk_writer->reset_write_sources (mark_write_complete);
+	}
 }
 
 float

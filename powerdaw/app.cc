@@ -179,12 +179,9 @@ SessionDisplayName (const std::string& folder)
 	return Glib::path_get_basename (folder);
 }
 
-bool
-StopTransport (ARDOUR::Session* session)
+static bool
+WaitForStop (ARDOUR::Session* session)
 {
-	if (IsRolling (session)) {
-		session->request_stop ();
-	}
 	/* the butler makes the regions, after the transport has stopped */
 	for (int i = 0; !session->transport_stopped () || session->butler ()->transport_work_requested (); ++i) {
 		if (i == 500) {
@@ -193,6 +190,23 @@ StopTransport (ARDOUR::Session* session)
 		Glib::usleep (10000);
 	}
 	return true;
+}
+
+bool
+StopTransport (ARDOUR::Session* session)
+{
+	if (IsRolling (session)) {
+		session->request_stop ();
+	}
+	if (WaitForStop (session)) {
+		return true;
+	}
+	if (session->transport_stopped ()) {
+		return false; // still writing
+	}
+	/* the sound card or the media services are gone, and with them the clock that stops it */
+	AudioEngine::instance ()->stop ();
+	return WaitForStop (session);
 }
 
 static BPath
@@ -405,9 +419,10 @@ App::MediaServerChanged (uint32 what)
 		return;
 	}
 	const bool rolling = IsRolling (_session);
-	StopTransport (_session); // keeps what was recorded so far
+	const bool stopped = StopTransport (_session); // keeps what was recorded so far
 	if (rolling) {
-		Warn ("The system's media services were restarted, so PowerDAW stopped. What was recorded until then is kept.");
+		Warn (stopped ? "The system's media services were restarted, so PowerDAW stopped. What was recorded until then is kept."
+		              : "The system's media services were restarted, and PowerDAW is still writing the last recording. Save the session in a moment.");
 	}
 	if (what == B_MEDIA_SERVER_STARTED) {
 		engine->stop ();

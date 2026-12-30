@@ -2227,6 +2227,7 @@ private:
 	XMLNode& get_state () const;
 	int      set_state (const XMLNode& node, int version); // not idempotent
 
+	bool _midi_copy_failed = false; // in this save
 	bool maybe_copy_midifile (snapshot_t, std::shared_ptr<Source> src, XMLNode*);
 
 	void collect_sources_of_this_snapshot (std::set<std::shared_ptr<Source>>&, bool incl_unused = true) const;

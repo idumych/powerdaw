@@ -1194,8 +1194,8 @@ DiskReader::refill (Sample* sum_buffer, Sample* mixdown_buffer, float* gain_buff
 	 * is called, _last_read_reversed is set correctly.
 	 */
 
-	if (refill_audio (sum_buffer, mixdown_buffer, gain_buffer, fill_level, reversed)) {
-		return -1;
+	if (const int r = refill_audio (sum_buffer, mixdown_buffer, gain_buffer, fill_level, reversed)) {
+		return r; // 1: there is more to read, -1: it can't be read
 	}
 
 	if (rt_midibuffer () && (reversed != rt_midibuffer ()->reversed ())) {

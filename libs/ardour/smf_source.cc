@@ -906,9 +906,15 @@ SMFSource::flush_midi (const WriterLock& lock)
 
 	ensure_disk_file (lock);
 
-	_write_failed = true; // if this throws
-	Evoral::SMF::end_write (_path);
-	_write_failed = false;
+	try {
+		Evoral::SMF::end_write (_path);
+		_write_failed = false;
+	} catch (std::exception const&) {
+		/* a full disk, for example: not every caller would catch it */
+		_write_failed = true;
+		error << string_compose ("Could not write to MIDI file %1; MIDI data not saved.", _path) << endmsg;
+		return;
+	}
 	/* data in the file means its no longer removable */
 	mark_nonremovable ();
 

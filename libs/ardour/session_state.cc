@@ -929,6 +929,7 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 #endif
 
 	bool midi_failed = false;
+	_midi_copy_failed = false;
 
 	/* tell sources we're saving first, in case they write out to a new file
 	 * which should be saved with the state rather than the old one */
@@ -1031,8 +1032,15 @@ Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 		}
 	}
 
-	if (midi_failed) {
+	if (midi_failed || _midi_copy_failed) {
 		/* the rest is saved; the session stays changed, and the user must know */
+		for (auto const& i : sources) {
+			/* what was written goes with the new state file: don't put the old one back */
+			std::shared_ptr<SMFSource> smf = std::dynamic_pointer_cast<SMFSource> (i.second);
+			if (ssd != SavePending && smf && !smf->write_failed ()) {
+				::g_unlink ((smf->path () + saved_midi_suffix).c_str ());
+			}
+		}
 		return -1;
 	}
 
@@ -2410,7 +2418,14 @@ Session::maybe_copy_midifile (snapshot_t snapshot_type, std::shared_ptr<Source> 
 	 */
 
 	/* use SMF-API to clone data (use the midi_model, not data on disk) */
-	std::shared_ptr<SMFSource> newsrc (new SMFSource (*this, path, ms->flags()));
+	std::shared_ptr<SMFSource> newsrc;
+	try {
+		newsrc.reset (new SMFSource (*this, path, ms->flags()));
+	} catch (failed_constructor const&) {
+		error << string_compose (_("Session-Save: Failed to copy MIDI Source '%1' for snapshot"), ancestor_name) << endmsg;
+		_midi_copy_failed = true;
+		return false; /* the caller adds the state of the original */
+	}
 	{
 		Source::WriterLock lm (ms->mutex());
 
@@ -2422,6 +2437,8 @@ Session::maybe_copy_midifile (snapshot_t snapshot_type, std::shared_ptr<Source> 
 	/* write_to() calls newsrc->flush_midi () to write the file to disk */
 	if (ms->write_to (lm, newsrc, Temporal::Beats(), std::numeric_limits<Temporal::Beats>::max())) {
 		error << string_compose (_("Session-Save: Failed to copy MIDI Source '%1' for snapshot"), ancestor_name) << endmsg;
+		_midi_copy_failed = true;
+		return false;
 	} else {
 		newsrc->session_saved (); /*< this sohuld be a no-op */
 

@@ -89,6 +89,11 @@ EOF
 } > "$PKG/.PackageInfo"
 
 # 5. Pack
+# Nothing in it may tell whose computer it was cross-built on
+if [ -n "${BUNDLE:-}" ] && grep -rlaF "$HOME/" "$PKG"; then
+	echo "build-hpkg: the files above contain $HOME" >&2
+	exit 1
+fi
 package create -C "$PKG" "$OUT"
 package list -i "$OUT" | sed -n '1,/^$/p' | head -60
 ls -l "$OUT"

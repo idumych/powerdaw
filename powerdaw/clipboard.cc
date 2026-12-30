@@ -2,12 +2,15 @@
  * Native BeAPI front end for Ardour on Renku OS / Haiku: cut, copy, paste and
  * duplicate for regions. GPL-2.0-or-later, like the rest of Ardour.
  */
+#include "app.h"
 #include "clipboard.h"
 #include "fades.h"
 
 #include <Beep.h>
 #include <algorithm>
 #include <vector>
+
+#include "pbd/failed_constructor.h"
 
 #include "ardour/playlist.h"
 #include "ardour/region.h"
@@ -34,7 +37,12 @@ static std::vector<Piece> sPieces;
 RegionPtr
 CopyOf (RegionPtr const& reg, bool own_notes)
 {
-	RegionPtr copy = RegionFactory::create (reg, true, own_notes && reg->data_type () == DataType::MIDI);
+	RegionPtr copy;
+	try {
+		copy = RegionFactory::create (reg, true, own_notes && reg->data_type () == DataType::MIDI);
+	} catch (failed_constructor const&) {
+		return copy; // no file for its notes: the disk is full
+	}
 	if (copy && copy->whole_file ()) {
 		/* what stands for a whole new file: a playlist would add a copy of it, not it */
 		copy = RegionFactory::create (copy, copy->derive_properties ());
@@ -42,7 +50,9 @@ CopyOf (RegionPtr const& reg, bool own_notes)
 	return copy;
 }
 
-/* the lower ones first: pasting puts each new one on top */
+static const char* const kNotCopied = "Not everything could be copied, so nothing was changed. The disk may be full.";
+
+/* the lower ones first: pasting puts each new one on top. None if one can't be copied. */
 static std::vector<Piece>
 PiecesOf (RegionSelection selection)
 {
@@ -55,9 +65,12 @@ PiecesOf (RegionSelection selection)
 	}
 	for (auto const& r : selection) {
 		timepos_t at = r.region->position ();
-		if (RegionPtr copy = CopyOf (r.region)) {
-			out.push_back ({ copy, r.track, at.samples () - first.samples (), at.beats () - first.beats () });
+		RegionPtr copy = CopyOf (r.region);
+		if (!copy) {
+			Warn (kNotCopied);
+			return {};
 		}
+		out.push_back ({ copy, r.track, at.samples () - first.samples (), at.beats () - first.beats () });
 	}
 	return out;
 }
@@ -91,20 +104,23 @@ Add (Session* session, const char* name, std::vector<Piece> const& pieces, Track
 	return true;
 }
 
-void
+bool
 CopyRegions (RegionSelection const& selection)
 {
-	RegionSelection there = StillThere (selection);
-	if (!there.empty ()) {
-		sPieces = PiecesOf (there);
+	std::vector<Piece> pieces = PiecesOf (StillThere (selection));
+	if (pieces.empty ()) {
+		return false;
 	}
+	sPieces = pieces;
+	return true;
 }
 
 void
 CutRegions (Session* session, RegionSelection const& selection)
 {
-	CopyRegions (selection);
-	DeleteRegions (session, selection, selection.size () > 1 ? "cut regions" : "cut region");
+	if (CopyRegions (selection)) {
+		DeleteRegions (session, selection, selection.size () > 1 ? "cut regions" : "cut region");
+	}
 }
 
 void
@@ -119,9 +135,12 @@ PasteRegions (Session* session, TrackPtr to, samplepos_t at, BMessenger done, ui
 	for (auto const& p : sPieces) {
 		TrackPtr track = to ? to : p.from.lock ();
 		if (track && session->route_by_id (track->id ())) { // else it was removed: no copy, which can be a new MIDI file
-			if (RegionPtr copy = CopyOf (p.region)) {
-				pieces.push_back ({ copy, p.from, p.samples, p.beats });
+			RegionPtr copy = CopyOf (p.region);
+			if (!copy) {
+				Warn (kNotCopied);
+				return;
 			}
+			pieces.push_back ({ copy, p.from, p.samples, p.beats });
 		}
 	}
 	if (!Add (session, pieces.size () > 1 ? "paste regions" : "paste region", pieces, to, timepos_t (at), done, what)) {
@@ -163,7 +182,8 @@ PiecesOf (Area const& area)
 			}
 			RegionPtr copy = CopyOf (r);
 			if (!copy) {
-				continue;
+				Warn (kNotCopied);
+				return {};
 			}
 			copy->set_locked (false); // or it can't be cut
 			copy->set_position (r->position ());
@@ -180,15 +200,16 @@ PiecesOf (Area const& area)
 	return out;
 }
 
-void
+bool
 CopyArea (Area const& area)
 {
 	std::vector<Piece> pieces = PiecesOf (area);
 	if (pieces.empty ()) {
 		beep ();
-		return;
+		return false;
 	}
 	sPieces = pieces;
+	return true;
 }
 
 void
@@ -235,8 +256,9 @@ DeleteArea (Session* session, Area const& area, const char* name)
 void
 CutArea (Session* session, Area const& area)
 {
-	CopyArea (area);
-	DeleteArea (session, area, "cut area");
+	if (CopyArea (area)) {
+		DeleteArea (session, area, "cut area");
+	}
 }
 
 void

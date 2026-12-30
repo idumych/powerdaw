@@ -225,6 +225,10 @@ CleanUpFiles (Session* session)
 	if (ask->Go () != 1) {
 		return;
 	}
+	if (!StopTransport (session)) {
+		Warn (kStillWriting);
+		return;
+	}
 	CleanupReport report;
 	const bool    done  = MoveUnusedFiles (session, report);
 	const bool    saved = SaveSession (session);

@@ -924,6 +924,7 @@ DuplicateRoute (RoutePtr r)
 		(new BAlert ("Duplicate", "The track could not be duplicated.", "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT))->Go (NULL);
 		return;
 	}
+	bool missing = false;
 	for (auto const& route : made) {
 		std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (route);
 		if (!t) {
@@ -937,13 +938,19 @@ DuplicateRoute (RoutePtr r)
 		RegionList regions (*t->playlist ()->region_list ());
 		regions.sort ([] (std::shared_ptr<Region> const& a, std::shared_ptr<Region> const& b) { return a->layer () < b->layer (); });
 		for (auto const& reg : regions) {
-			if (std::shared_ptr<Region> copy = CopyOf (reg)) {
+			std::shared_ptr<Region> copy = CopyOf (reg);
+			if (copy) {
 				t->playlist ()->add_region (copy, reg->position ());
-				t->playlist ()->remove_region (reg);
+			} else {
+				missing = true;
 			}
+			t->playlist ()->remove_region (reg);
 		}
 	}
 	session.set_dirty ();
+	if (missing) {
+		Warn ("Some of the track's MIDI regions could not be copied. The disk may be full.");
+	}
 }
 
 static void

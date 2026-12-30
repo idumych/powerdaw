@@ -12,7 +12,7 @@
  * Several regions keep their distances and their tracks. */
 
 void CutRegions (ARDOUR::Session*, RegionSelection const&);
-void CopyRegions (RegionSelection const&);
+bool CopyRegions (RegionSelection const&);
 
 /* Pastes with the first region at a position. Regions that were all on one track go onto
  * `to`, if that is of their type; else each goes to the track it came from.
@@ -31,7 +31,7 @@ struct Area {
 };
 
 /* The same for an area; pasting puts its start, not its first region, at the position. */
-void CopyArea (Area const&);
+bool CopyArea (Area const&);
 void DeleteArea (ARDOUR::Session*, Area const&, const char* name);
 void CutArea (ARDOUR::Session*, Area const&);
 void DuplicateArea (ARDOUR::Session*, Area const&, BMessenger done, uint32 what);

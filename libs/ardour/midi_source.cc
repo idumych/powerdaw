@@ -418,6 +418,9 @@ MidiSource::export_write_to (const ReaderLock& lock, std::shared_ptr<MidiSource>
 	}
 
 	newsrc->flush_midi(newsrc_lock);
+	if (std::shared_ptr<SMFSource> written = std::dynamic_pointer_cast<SMFSource> (newsrc); written && written->write_failed ()) {
+		return -1;
+	}
 
 	return 0;
 }
@@ -443,6 +446,9 @@ MidiSource::write_to (const ReaderLock& lock, std::shared_ptr<MidiSource> newsrc
 	}
 
 	newsrc->flush_midi(newsrc_lock);
+	if (std::shared_ptr<SMFSource> written = std::dynamic_pointer_cast<SMFSource> (newsrc); written && written->write_failed ()) {
+		return -1;
+	}
 
 
 	if (begin != Temporal::Beats() || end != std::numeric_limits<Temporal::Beats>::max()) {

@@ -294,10 +294,14 @@ Butler::thread_work ()
 				continue;
 			}
 
-			tl->push_back ([tr]() {
+			tl->push_back ([tr, &disk_work_outstanding]() {
 				switch (tr->do_refill ()) {
 					case 0:
 						//DEBUG_TRACE (DEBUG::Butler, string_compose ("\ttrack refill done %1\n", tr->name()));
+						break;
+					case 1:
+						DEBUG_TRACE (DEBUG::Butler, string_compose ("\ttrack refill unfinished %1\n", tr->name ()));
+						disk_work_outstanding = true;
 						break;
 					case -1:
 						/* it can't be read. Trying again at once would never end if the file is

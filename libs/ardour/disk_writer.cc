@@ -124,7 +124,11 @@ DiskWriter::set_write_source_name (string const & str)
 {
 	_write_source_name = str;
 
-	reset_write_sources (false);
+	/* what is captured but not in regions yet (disarmed, and still rolling) is in the
+	 * present sources. They are replaced when the transport stops. */
+	if (get_captured_samples () == 0) {
+		reset_write_sources (false);
+	}
 
 	return true;
 }
@@ -1523,7 +1527,7 @@ DiskWriter::steal_write_source_name ()
 bool
 DiskWriter::can_support_io_configuration (const ChanCount& in, ChanCount& out)
 {
-	if (record_enabled() && _session.actively_recording()) {
+	if ((record_enabled() && _session.actively_recording()) || get_captured_samples () > 0) {
 		bool changed = false;
 		std::shared_ptr<ChannelList const> c = channels.reader();
 		if (in.n_audio() != c->size()) {
@@ -1562,16 +1566,16 @@ DiskWriter::configure_io (ChanCount in, ChanCount out)
 		return false;
 	}
 
-	if (record_enabled() && _session.actively_recording()) {
-		/* Cannot reset write source, while recording.
+	if ((record_enabled() && _session.actively_recording()) || get_captured_samples () > 0) {
+		/* Cannot reset write source, while recording, or before what
+		 * was recorded is in regions, as after a punch-out.
 		 * see also ::can_support_io_configuration() above.
 		 */
 		assert (!changed); // without a change there is nothing to reset: a plugin was moved
 		return !changed;
 	}
 
-	/* not while something is captured but not in regions yet, as after a punch-out */
-	if (changed || (record_enabled() && get_captured_samples () == 0)) {
+	if (changed || record_enabled()) {
 		reset_write_sources (false);
 	}
 
