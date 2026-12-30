@@ -613,7 +613,7 @@ SetSideChainOfSome ()
 		return;
 	}
 	auto to = Pick (all);
-	SideChainStep (to.first, to.second, Chance (20) ? NULL : Pick (SideChainSources (to.first)));
+	SideChainStep (to.first, to.second, Chance (20) ? NULL : Pick (SideChainSources (to.first, to.second)));
 }
 
 static void
