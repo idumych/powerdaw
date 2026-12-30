@@ -895,12 +895,6 @@ Session::destroy ()
 		bool remove = true;
 		bool del = true;
 		switch (ev->type) {
-		case SessionEvent::AutoLoop:
-		case SessionEvent::Skip:
-		case SessionEvent::PunchIn:
-		case SessionEvent::PunchOut:
-		case SessionEvent::RangeStop:
-		case SessionEvent::RangeLocate:
 		case SessionEvent::RealTimeOperation:
 			process_rtop (ev);
 			del = false;

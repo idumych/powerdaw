@@ -192,6 +192,7 @@ private:
 	samplepos_t   _accumulated_capture_offset;
 
 	bool          _transport_looped;
+	samplecnt_t   _transport_loop_length; ///< when the transport looped: the loop can be changed or off since
 	samplepos_t   _transport_loop_sample;
 
 	std::atomic<int> _record_enabled;

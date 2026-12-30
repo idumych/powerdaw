@@ -1177,13 +1177,12 @@ Session::recover_recordings (string const& recinfo)
 			off += len + 1;
 		}
 
-		if (!files[id].empty ()) {
+		if (files.count (id)) { // MIDI tracks are in the log too, without files
 			captures[id].push_back (ri);
 		}
 	}
 
 	if (files.empty () || captures.empty ()) {
-		assert (0);
 		return -1;
 	}
 

@@ -118,6 +118,10 @@ SetPunchRange (Session* session, samplepos_t start, samplepos_t end)
 void
 SetLoopRange (Session* session, samplepos_t start, samplepos_t end)
 {
+	if (session->get_play_loop () && session->capture_pending ()) {
+		beep (); // what is recorded in the loop would be cut at the new length, in the wrong place
+		return;
+	}
 	SetRange (session, session->locations ()->auto_loop_location (), "loop range", "Loop", Location::IsAutoLoop, start, end);
 }
 

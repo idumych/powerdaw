@@ -60,6 +60,7 @@ DiskWriter::DiskWriter (Session& s, Track& t, string const & str, DiskIOProcesso
 	, _note_mode (Sustained)
 	, _accumulated_capture_offset (0)
 	, _transport_looped (false)
+	, _transport_loop_length (0)
 	, _transport_loop_sample (0)
 	, _gui_feed_fifo (min<size_t> (64000, max<size_t> (s.sample_rate() / 10, 2 * AudioEngine::instance()->raw_buffer_size (DataType::MIDI))))
 {
@@ -510,13 +511,10 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 
 	if (loop_loc) {
 		get_location_times (loop_loc, &loop_start, &loop_end, &loop_length);
+	}
 
-		if (_transport_looped) {
-			loop (_transport_loop_sample, loop_length.samples ());
-		}
-
-	} else {
-		_transport_looped = false;
+	if (_transport_looped) {
+		loop (_transport_loop_sample, _transport_loop_length);
 	}
 
 #ifndef NDEBUG
@@ -729,7 +727,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				   probably be implemented in the source instead of here.
 				*/
 				/* after a wrap, _loop_offset follows only when the latency has passed too */
-				const samplecnt_t loop_offset = _loop_offset.load () + (_transport_looped ? loop_length.samples () : 0);
+				const samplecnt_t loop_offset = _loop_offset.load () + (_transport_looped ? _transport_loop_length : 0);
 				const samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
 				if (event_time < 0 || event_time < _capture_start_sample.value ()) {
 					/* Event out of range, skip. (_first_recordable_sample includes
@@ -1502,9 +1500,11 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 void
 DiskWriter::transport_looped (samplepos_t transport_sample)
 {
-	if (_capture_captured) {
+	const Location* const loop_loc = _loop_location; // the butler thread can reset it
+	if (_capture_captured && loop_loc) {
 		_transport_looped = true;
 		_transport_loop_sample = transport_sample;
+		_transport_loop_length = loop_loc->length_samples ();
 	}
 }
 
