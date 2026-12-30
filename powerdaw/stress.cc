@@ -956,6 +956,12 @@ static std::vector<Change> changes = {
 	{ "locate", 3, [] { TheSession ()->request_locate (Fraction () * 3 * TheSession ()->nominal_sample_rate ()); } },
 	{ "loop", 3, [] { PlayLoop (Chance (80)); } },
 	{ "stop or play", 2, [] { IsRolling (TheSession ()) ? TheSession ()->request_stop () : TheSession ()->request_roll (TRS_UI); } },
+	{ "stop engine", 1, [] { // as when the sound card goes: the transport must stop without it
+		AudioEngine::instance ()->stop ();
+		Check (StopTransport (TheSession ()), "the transport rolls on without an engine");
+		Check (!TheSession ()->capture_pending (), "a take is pending after stopping");
+		Check (AudioEngine::instance ()->start () == 0, "the engine doesn't start again");
+	} },
 	{ "save", 1, [] { TheSession ()->save_state (""); } },
 	{ "autosave", 3, [] { Autosave (TheSession ()); } },
 	{ "save snapshot", 1, [] { TheSession ()->save_state ("snapshot " + std::to_string (Random (3))); } },

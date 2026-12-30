@@ -101,6 +101,10 @@ TempoChanges ()
 static void
 ChangeMap (Session* session, const char* name, std::function<void (TempoMap&)> change)
 {
+	if (session->capture_pending ()) {
+		Warn ("Stop before you change the tempo: what is recorded so far would no longer fit it.");
+		return;
+	}
 	TempoMap::WritableSharedPtr map (TempoMap::write_copy ());
 	XMLNode*                    before = &map->get_state ();
 	change (*map);

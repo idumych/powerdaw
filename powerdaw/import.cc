@@ -278,7 +278,7 @@ ImportRefs (Session* session, BMessage const* refs, std::shared_ptr<Track> to, s
 	if (sImport) {
 		return;
 	}
-	if (session->actively_recording ()) {
+	if (session->actively_recording () || session->capture_pending ()) {
 		Warn ("Stop recording before you import files.");
 		return;
 	}

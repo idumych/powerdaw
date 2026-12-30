@@ -1926,6 +1926,9 @@ Session::engine_halted ()
 
 	_transport_fsm->stop ();
 
+	/* no process cycle will come to handle a stop event */
+	_transport_fsm->hard_stop ();
+
 	/* Synchronously do the realtime part of a transport stop.
 	 *
 	 * Calling this will cause the butler to asynchronously run

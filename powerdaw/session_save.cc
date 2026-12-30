@@ -48,6 +48,10 @@ enum {
 static bool
 Save (Session* session, std::string const& snapshot)
 {
+	if (session->capture_pending ()) {
+		Warn ("Stop before you save: what you record becomes part of the session then.");
+		return false;
+	}
 	if (session->save_state (snapshot) == 0) {
 		return true;
 	}

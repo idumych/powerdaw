@@ -591,12 +591,29 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 					start = timepos_t (start.beats());
 				}
 
-				_midi_write_source->mark_write_starting_now (start, _capture_captured);
+				samplecnt_t captured = _capture_captured;
+				bool        first    = true;
+				{
+					PBD::Mutex::Lock lm (capture_info_lock);
+					if (!capture_info.empty ()) {
+						/* recorded before, and rolling since: the source starts there */
+						const samplepos_t source_start = capture_info.front()->start;
+						captured += std::max<samplecnt_t> (0, start.samples() - source_start);
+						start = timepos_t (source_start);
+						if (time_domain() != Temporal::AudioTime) {
+							start = timepos_t (start.beats());
+						}
+						first = false;
+					}
+				}
+
+				_midi_write_source->mark_write_starting_now (start, captured);
 
 				/* A note-off without a note-on becomes a note from the start of
 				 * the source (see Evoral::Sequence): right for a note that is held
 				 * while recording starts there, not when joining a loop later on. */
-				memset (_captured_notes, _capture_captured > 0 ? 0 : -1, sizeof (_captured_notes));
+				_last_event_time = 0;
+				memset (_captured_notes, !first || _capture_captured > 0 ? 0 : -1, sizeof (_captured_notes));
 			}
 
 			_samples_pending_write.store (0);
@@ -751,6 +768,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 
 					if (_midi_buf->write (event_time, ev.event_type(), ev.size(), ev.buffer()) == ev.size()) {
 						cnt++;
+						_last_event_time = event_time;
 
 						/* Copy this data into our GUI feed buffer and tell the GUI
 						 * that it can read it if it likes.
@@ -786,6 +804,20 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		/* not recording this time, but perhaps we were before .. */
 
 		if (_was_recording) {
+			if (_midi_write_source && _midi_buf && _capture_captured > 0 && _capture_start_sample) {
+				/* end the notes that are held, or their note-offs would be missing and a
+				 * later capture in this source would end them */
+				const samplepos_t end = std::max (_last_event_time, _capture_start_sample.value () + _num_captured_loops.load () * loop_length.samples() + _capture_captured);
+				for (uint8_t chn = 0; chn < 16; ++chn) {
+					for (uint8_t note = 0; note < 128; ++note) {
+						const uint8_t off[3] = { uint8_t (MIDI_CMD_NOTE_OFF | chn), note, 64 };
+						for (; _captured_notes[chn][note] > 0; --_captured_notes[chn][note]) {
+							_midi_buf->write (end, Evoral::MIDI_EVENT, 3, off);
+							_samples_pending_write.fetch_add (1); // so that it is flushed
+						}
+					}
+				}
+			}
 			PBD::Mutex::Lock lm (capture_info_lock);
 			finish_capture (c);
 			_accumulated_capture_offset = 0;
@@ -1393,10 +1425,13 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		   where all the data is already on disk.
 		*/
 
-		timecnt_t total_capture (0, timepos_t (capture_info.front()->start));
-		for (vector<CaptureInfo*>::iterator ci = capture_info.begin(); ci != capture_info.end(); ++ci) {
-			total_capture += timecnt_t ((*ci)->samples);
+		/* from the start of the first capture to the end of the last, with the gaps between them */
+		const samplepos_t source_start = capture_info.front()->start;
+		samplecnt_t       captured     = 0;
+		for (auto const* ci : capture_info) {
+			captured = std::max (captured, ci->start - source_start + ci->loop_offset + ci->samples);
 		}
+		const timecnt_t total_capture (captured, timepos_t (source_start));
 
 		/* XXX we need to consider snapping the duration up to the next
 		 * beat/bar here

@@ -411,6 +411,8 @@ public:
 		return _record_status.load();
 	}
 
+	/** something was recorded that isn't in regions yet: the transport hasn't stopped since */
+	bool capture_pending () const;
 	bool actively_recording () const {
 		return record_status() == Recording;
 	}

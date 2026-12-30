@@ -875,12 +875,36 @@ Session::save_state (string snapshot_name, bool pending, bool switch_to_snapshot
 
 }
 
+bool
+Session::capture_pending () const
+{
+	std::shared_ptr<RouteList const> rl = routes.reader ();
+	for (auto const& i : *rl) {
+		std::shared_ptr<Track> tr = std::dynamic_pointer_cast<Track> (i);
+		if (tr && tr->get_captured_samples () > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 int
 Session::save_state_full (std::string snapshot_name, SessionSaveDisposition ssd)
 {
 	DEBUG_TRACE (DEBUG::Locale, string_compose ("Session::save_state locale '%1'\n", setlocale (LC_NUMERIC, NULL)));
 	XMLTree tree;
 	std::string xml_path(_session_dir->root_path());
+
+	if (capture_pending ()) {
+		/* The take has no regions yet. Saving would delete what recovers it after
+		 * a crash, and end the MIDI file that is being written, with its held notes.
+		 */
+		if (ssd == SavePending) {
+			return 0; /* the pending state from before the take stays */
+		}
+		warning << _("The session can't be saved before the transport stops, because of what was just recorded.") << endmsg;
+		return -1;
+	}
 
 	if (ssd != SavePending) {
 		/* Prevent destructive edits after explicit save or snapshot changes.

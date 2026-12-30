@@ -197,6 +197,7 @@ private:
 	std::atomic<int> _record_safe;
 	std::atomic<int> _samples_pending_write;
 	std::atomic<int> _num_captured_loops;
+	samplepos_t      _last_event_time = 0; ///< of the MIDI event captured last
 	int8_t           _captured_notes[16][128]; ///< how many are sounding, by channel and note; -1: no event yet
 	std::atomic<int> _reset_last_capture_sources;
 

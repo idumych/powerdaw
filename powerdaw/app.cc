@@ -179,34 +179,29 @@ SessionDisplayName (const std::string& folder)
 	return Glib::path_get_basename (folder);
 }
 
-static bool
-WaitForStop (ARDOUR::Session* session)
+bool
+StopTransport (ARDOUR::Session* session)
 {
+	AudioEngine* engine = AudioEngine::instance ();
+	samplecnt_t  clock  = -1;
 	/* the butler makes the regions, after the transport has stopped */
 	for (int i = 0; !session->transport_stopped () || session->butler ()->transport_work_requested (); ++i) {
-		if (i == 500) {
+		if (i == 600) {
 			return false;
+		}
+		if (i % 100 == 0 && !session->transport_stopped ()) {
+			if (i >= 200 && engine->running () && engine->processed_samples () == clock) {
+				/* the sound card or the media services are gone, and with them the
+				 * clock that stops it */
+				engine->stop ();
+			} else {
+				session->request_stop (); // again, as a locate on its way can start it once more
+			}
+			clock = engine->processed_samples ();
 		}
 		Glib::usleep (10000);
 	}
 	return true;
-}
-
-bool
-StopTransport (ARDOUR::Session* session)
-{
-	if (IsRolling (session)) {
-		session->request_stop ();
-	}
-	if (WaitForStop (session)) {
-		return true;
-	}
-	if (session->transport_stopped ()) {
-		return false; // still writing
-	}
-	/* the sound card or the media services are gone, and with them the clock that stops it */
-	AudioEngine::instance ()->stop ();
-	return WaitForStop (session);
 }
 
 static BPath
