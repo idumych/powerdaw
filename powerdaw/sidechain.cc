@@ -66,8 +66,8 @@ AddMidiPort (InsertPtr insert)
 			return false;
 		}
 	}
-	/* Ardour maps only side chain pins to the side chain: this one by hand. The map is
-	 * saved with the session. */
+	/* PluginInsert::reset_map maps it when the plugin's configuration changes, but adding
+	 * the port doesn't change it on a mono track. The map is saved with the session. */
 	ChanMapping map = insert->input_map (0);
 	bool        valid;
 	map.get (DataType::MIDI, 0, &valid);

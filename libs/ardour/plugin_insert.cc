@@ -1953,6 +1953,11 @@ PluginInsert::reset_map (bool emit)
 						uint32_t s = in - shift;
 						if (stride * pc + s < cend) {
 							_in_map[pc].set (*t, in, s + stride * pc);
+						} else if (*t == DataType::MIDI && sc_len > 0) {
+							/* a MIDI input that the track doesn't feed, as an audio filter
+							 * played with notes on an audio track: from the side chain */
+							_in_map[pc].set (*t, in, sc_start + sc);
+							sc = (sc + 1) % sc_len;
 						}
 					}
 				}
