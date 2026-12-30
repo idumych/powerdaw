@@ -135,15 +135,29 @@ DrawBar (BSlider* s, rgb_color fill)
 	v->PopState ();
 }
 
+/* the round thumb's centre: on the bar, where a triangle's is beside it */
+static BPoint
+ThumbCentre (BSlider* s)
+{
+	BRect  t = s->BSlider::ThumbFrame ();
+	BRect  b = s->BarFrame ();
+	BPoint c ((t.left + t.right) / 2, (t.top + t.bottom) / 2);
+	(s->Orientation () == B_VERTICAL ? c.x : c.y) = s->Orientation () == B_VERTICAL ? (b.left + b.right) / 2 : (b.top + b.bottom) / 2;
+	return c;
+}
+
+BRect
+ThumbFrame (BSlider* s)
+{
+	const BPoint c = ThumbCentre (s);
+	return BRect (c.x - 8, c.y - 8, c.x + 8, c.y + 8);
+}
+
 void
 DrawThumb (BSlider* s)
 {
 	BView* v = s->OffscreenView ();
-	BRect  t = s->ThumbFrame ();
-	BRect  b = s->BarFrame ();
-	BPoint c ((t.left + t.right) / 2, (t.top + t.bottom) / 2);
-	/* on the bar: a triangle's is beside it */
-	(s->Orientation () == B_VERTICAL ? c.x : c.y) = s->Orientation () == B_VERTICAL ? (b.left + b.right) / 2 : (b.top + b.bottom) / 2;
+	BPoint c = ThumbCentre (s);
 	v->PushState ();
 	v->SetDrawingMode (B_OP_ALPHA);
 	v->SetHighColor (s->IsEnabled () ? kText : kMuted);

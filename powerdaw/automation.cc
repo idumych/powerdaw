@@ -260,6 +260,12 @@ TouchSlider::DrawThumb ()
 	look::Modern () ? look::DrawThumb (this) : BSlider::DrawThumb ();
 }
 
+BRect
+TouchSlider::ThumbFrame () const
+{
+	return look::Modern () ? look::ThumbFrame (const_cast<TouchSlider*> (this)) : BSlider::ThumbFrame ();
+}
+
 /* ---- parameters ------------------------------------------------------------ */
 
 namespace {

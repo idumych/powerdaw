@@ -220,8 +220,6 @@ InspectorView::MessageReceived (BMessage* msg)
 				return;
 			}
 			_last_user = system_time ();
-			/* look::DrawThumb's round thumb is taller than the triangle BSlider redraws */
-			(msg->what == kMsgInsPan ? _pan : _gain)->Invalidate ();
 			break;
 		default:
 			BView::MessageReceived (msg);

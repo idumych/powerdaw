@@ -65,6 +65,8 @@ void Dress (BView*);
 /* a slider's bar and thumb, from its DrawBar () and DrawThumb () */
 void DrawBar (BSlider*, rgb_color fill);
 void DrawThumb (BSlider*);
+/* the round thumb's, for the slider's ThumbFrame (): BSlider redraws that much as it moves */
+BRect ThumbFrame (BSlider*);
 
 /* A BButton that draws itself in the modern look. */
 class Button : public BButton

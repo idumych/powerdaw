@@ -45,6 +45,7 @@ public:
 	void MessageReceived (BMessage*) override;
 	void DrawBar () override;
 	void DrawThumb () override;
+	BRect ThumbFrame () const override;
 	/* what the bar is filled with in the modern look */
 	void SetFill (rgb_color c) { _fill = c; }
 
