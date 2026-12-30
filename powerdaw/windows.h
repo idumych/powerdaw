@@ -9,12 +9,14 @@
 
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "routing.h"
 
 namespace ARDOUR { class Session; class Route; class Track; }
 
+class BBitmap;
 class BButton;
 class BListView;
 class BMenu;
@@ -25,6 +27,7 @@ class BStringView;
 class BTextControl;
 class BGroupLayout;
 class BScrollBar;
+class ControlStep;
 class TimelineView;
 class AutomationLane;
 class LaneHeader;
@@ -186,11 +189,41 @@ class StageView : public BView
 {
 public:
 	StageView (ARDOUR::Session*);
+	~StageView ();
 	void Select (std::shared_ptr<ARDOUR::Route>);
+	void AttachedToWindow () override;
+	void DetachedFromWindow () override;
+	void FrameResized (float, float) override;
+	void MessageReceived (BMessage*) override;
 	void Draw (BRect) override;
+	void MouseDown (BPoint) override;
+	void MouseMoved (BPoint, uint32, const BMessage*) override;
+	void MouseUp (BPoint) override;
 
 private:
-	ARDOUR::Session* _session;
+	struct Marker {
+		std::shared_ptr<ARDOUR::Route> route;
+		std::string name;
+		float x, z;   // pan -1..1, distance 0 (loud) .. kFar (silent)
+		float level;  // of the meter, 0..1
+		bool  audible;
+		BRect hit, tag; // where its column and name were drawn
+	};
+	void   Sync ();
+	BPoint Spot (float x, float z) const;
+	void   Compose ();
+
+	ARDOUR::Session*        _session;
+	BMessageRunner*         _runner = NULL;
+	BBitmap*                _buffer = NULL; // drawn here, then copied: no flicker
+	std::vector<Marker>     _markers;
+	std::string             _selected; // the PBD::ID
+	std::shared_ptr<ARDOUR::Route> _held; // being dragged
+	float                   _held_x = 0, _held_z = 0; // where to
+	BPoint                  _grab; // the pointer's offset from its spot
+	BPoint                  _down;
+	bool                    _moved = false;
+	std::shared_ptr<std::unique_ptr<ControlStep> > _pan_step; // only on the app thread
 };
 
 /* inspector.cc: the settings of the selected track */
