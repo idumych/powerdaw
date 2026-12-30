@@ -5,6 +5,7 @@
 #include "app.h"
 #include "look.h"
 #include "plugins.h"
+#include "routing.h"
 #include "sidechain.h"
 #include "undo.h"
 
@@ -18,6 +19,7 @@
 #include <algorithm>
 
 #include "ardour/amp.h"
+#include "ardour/audioengine.h"
 #include "ardour/internal_send.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/route.h"
@@ -64,6 +66,109 @@ SetBypass (WeakProcessor what, bool bypass)
 			BypassStep (p, bypass);
 		}
 	});
+}
+
+/* ---- the outputs of a plugin with more than the track takes ----------------- */
+
+typedef std::shared_ptr<PluginInsert> InsertPtr;
+
+/* how many outputs the track hears; 0 for a plugin run more than once */
+static uint32_t
+Heard (InsertPtr insert)
+{
+	return insert && insert->get_count () == 1 ? insert->output_streams ().n_audio () : 0;
+}
+
+static bool
+HasMoreOutputs (InsertPtr insert)
+{
+	return Heard (insert) > 0 && insert->natural_output_streams ().n_audio () > Heard (insert);
+}
+
+static ChanMapping
+OutputsFrom (InsertPtr insert, uint32_t first)
+{
+	ChanMapping map = insert->output_map (0);
+	for (uint32_t o = 0; o < insert->natural_output_streams ().n_audio (); ++o) {
+		map.unset (DataType::AUDIO, o);
+	}
+	for (uint32_t c = 0; c < Heard (insert); ++c) {
+		map.set (DataType::AUDIO, first + c, c);
+	}
+	return map;
+}
+
+static void
+SetOutputs (InsertPtr insert, ChanMapping const& map)
+{
+	PBD::Mutex::Lock lm (AudioEngine::instance ()->process_lock ());
+	insert->set_output_map (0, map); // saved with the session
+}
+
+static void
+OutputsStep (std::shared_ptr<Route> route, InsertPtr insert, uint32_t first)
+{
+	const ChanMapping before = insert->output_map (0);
+	const ChanMapping after  = OutputsFrom (insert, first);
+	if (before == after) {
+		return;
+	}
+	SetOutputs (insert, after);
+	WeakRoute     wr  = route;
+	const PBD::ID id  = insert->id ();
+	auto          set = [wr, id] (ChanMapping const& map) {
+		std::shared_ptr<Route> route  = wr.lock ();
+		InsertPtr              insert = route ? std::dynamic_pointer_cast<PluginInsert> (route->processor_by_id (id)) : NULL;
+		if (HasMoreOutputs (insert)) {
+			SetOutputs (insert, map);
+		}
+	};
+	AddStep ({ route }, "outputs", [set, before] { set (before); }, [set, after] { set (after); });
+}
+
+/* "3–4 (Out L 2, Out R 2)": the numbers, and the name of their port group or their ports */
+static std::string
+OutputsLabel (InsertPtr insert, uint32_t first)
+{
+	const uint32_t n     = Heard (insert);
+	const uint32_t all   = insert->natural_output_streams ().n_audio ();
+	auto           group = [&] (uint32_t o) { return insert->plugin ()->describe_io_port (DataType::AUDIO, false, o).group_name; };
+	std::string    name  = group (first);
+	for (uint32_t o = 0; o < all && !name.empty (); o += n) {
+		if (o != first && group (o) == name) {
+			name.clear (); // the same for all, as Calf's "Output"
+		}
+	}
+	if (name.empty ()) { // the port names
+		for (uint32_t c = 0; c < n; ++c) {
+			std::string port = insert->plugin ()->describe_io_port (DataType::AUDIO, false, first + c).name;
+			name += port == "?" ? "" : (name.empty () ? "" : ", ") + port;
+		}
+	}
+	std::string label = std::to_string (first + 1) + (n > 1 ? "–" + std::to_string (first + n) : "");
+	return name.empty () ? label : label + " (" + name + ")";
+}
+
+static BMenu*
+OutputsMenu (WeakRoute wr, InsertPtr insert)
+{
+	BMenu*                     menu = new BMenu ("Outputs");
+	std::weak_ptr<PluginInsert> wi  = insert;
+	const uint32_t             n    = Heard (insert);
+	for (uint32_t first = 0; first + n <= insert->natural_output_streams ().n_audio (); first += n) {
+		BMenuItem* item = new CallItem (OutputsLabel (insert, first).c_str (), [wr, wi, first] {
+			RunInApp ([wr, wi, first] {
+				std::shared_ptr<Route> route  = wr.lock ();
+				InsertPtr              insert = wi.lock ();
+				if (route && HasMoreOutputs (insert) && route->processor_by_id (insert->id ())) {
+					OutputsStep (route, insert, first);
+				}
+			});
+		});
+		item->SetMarked (OutputsFrom (insert, first) == insert->output_map (0));
+		menu->AddItem (item);
+	}
+	return menu;
 }
 
 /* ---- the list ------------------------------------------------------------ */
@@ -414,6 +519,10 @@ private:
 		remove->SetEnabled (!item->fader);
 		menu->AddItem (open);
 		menu->AddItem (bypass);
+		InsertPtr insert = std::dynamic_pointer_cast<PluginInsert> (item->processor.lock ());
+		if (HasMoreOutputs (insert)) {
+			menu->AddItem (OutputsMenu (_route, insert));
+		}
 		menu->AddSeparatorItem ();
 		menu->AddItem (up);
 		menu->AddItem (down);
