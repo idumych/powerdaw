@@ -6028,6 +6028,7 @@ Session::save_as (SaveAs& saveas)
 
 	auto back_to_old = [&] {
 		session_dirs = old_session_dirs;
+		(*_session_dir) = old_sd; // first: the waveform files are looked for in it
 		for (auto const& i : old_source_paths) {
 			set_source_path (i.first, i.second);
 			std::shared_ptr<SMFSource> smf = std::dynamic_pointer_cast<SMFSource> (i.first);
@@ -6039,7 +6040,6 @@ Session::save_as (SaveAs& saveas)
 		_name = old_name;
 		_writable = exists_and_writable (_path);
 		set_snapshot_name (old_snapshot);
-		(*_session_dir) = old_sd;
 		config.set_audio_search_path (old_config_search_path[DataType::AUDIO]);
 		config.set_midi_search_path (old_config_search_path[DataType::MIDI]);
 		if (new_write_sources) {
