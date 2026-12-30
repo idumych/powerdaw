@@ -6,6 +6,9 @@
 #pragma once
 
 #include <Button.h>
+#include <MenuBar.h>
+#include <MenuField.h>
+#include <ScrollBar.h>
 #include <GraphicsDefs.h>
 #include <Rect.h>
 
@@ -21,6 +24,9 @@ namespace look {
 /* Only changes while the session has no window open: App::SetModernLook () */
 bool Modern ();
 void SetModern (bool);
+
+/* each look keeps its own: the modern editor window is taller at least */
+inline const char* EditorFrameSetting () { return Modern () ? "modern_editor_frame" : "editor_frame"; }
 
 /* the modern look's own */
 extern const rgb_color kGround;     // behind everything
@@ -90,5 +96,41 @@ private:
 	Kind _kind;
 	Icon _icon;
 };
+
+/* Haiku draws these in the system's colours, whatever the view's are: in the modern look they
+ * draw themselves, and behave as before. */
+
+/* paints the field over its own menu bar, which draws its text in the system's colour */
+class MenuField : public BMenuField
+{
+public:
+	MenuField (const char* name, const char* label, BMenu* menu) : BMenuField (name, label, menu)
+	{
+		if (Modern ()) {
+			SetFlags (Flags () | B_DRAW_ON_CHILDREN);
+		}
+	}
+	void DrawAfterChildren (BRect) override;
+};
+
+/* a window's menu bar */
+class MenuBar : public BMenuBar
+{
+public:
+	using BMenuBar::BMenuBar;
+	void Draw (BRect) override;
+};
+
+/* the thumb where BScrollBar has it, so clicks land where they did */
+class ScrollBar : public BScrollBar
+{
+public:
+	using BScrollBar::BScrollBar;
+	void Draw (BRect) override;
+};
+
+/* A BScrollView with one bar, or in the modern look a borderless one beside a ScrollBar; the bar
+ * is returned in *bar. */
+BView* ScrollArea (const char* name, BView* target, orientation, BScrollBar** bar, border_style border);
 
 } // namespace look

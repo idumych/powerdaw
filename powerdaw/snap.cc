@@ -3,6 +3,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "snap.h"
+#include "look.h"
 #include "app.h"
 #include "markers.h"
 
@@ -99,7 +100,7 @@ NewSnapField ()
 		item->SetMarked (u.unit == sUnit);
 		menu->AddItem (item);
 	}
-	BMenuField* field = new BMenuField ("snap", "Snap to:", menu);
+	BMenuField* field = new look::MenuField ("snap", "Snap to:", menu);
 	field->SetExplicitMaxSize (BSize (190, B_SIZE_UNSET));
 	field->SetToolTip ("Hold Control to place something freely");
 	return field;

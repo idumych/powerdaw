@@ -9,6 +9,9 @@
 #include <ListView.h>
 #include <MenuBar.h>
 #include <MenuField.h>
+#include <GroupView.h>
+#include <MenuItem.h>
+#include <ScrollView.h>
 #include <ScrollBar.h>
 #include <Slider.h>
 #include <String.h>
@@ -114,6 +117,170 @@ Dress (BView* v)
 		Dress (child);
 	}
 	v->Invalidate ();
+}
+
+/* ---- menu fields, menu bars, scroll bars ----------------------------------------------- */
+
+static void
+DrawChevron (BView* v, BPoint c, rgb_color ink, bool down = true, bool horizontal = false)
+{
+	v->SetHighColor (ink);
+	v->SetPenSize (1.5);
+	if (horizontal) { // pointing left or right
+		const float d = down ? 2 : -2;
+		v->StrokeLine (BPoint (c.x - d, c.y - 4), BPoint (c.x + d, c.y));
+		v->StrokeLine (BPoint (c.x + d, c.y), BPoint (c.x - d, c.y + 4));
+	} else {
+		const float d = down ? 2 : -2;
+		v->StrokeLine (BPoint (c.x - 4, c.y - d), BPoint (c.x, c.y + d));
+		v->StrokeLine (BPoint (c.x, c.y + d), BPoint (c.x + 4, c.y - d));
+	}
+	v->SetPenSize (1);
+}
+
+static float
+Baseline (BView* v, BRect r)
+{
+	font_height fh;
+	v->GetFontHeight (&fh);
+	return floorf ((r.top + r.bottom + fh.ascent - fh.descent) / 2);
+}
+
+void
+MenuField::DrawAfterChildren (BRect)
+{
+	if (!modern) {
+		return;
+	}
+	const BRect f = MenuBar ()->Frame ();
+	const bool  on = IsEnabled ();
+	PushState ();
+	SetDrawingMode (B_OP_ALPHA);
+	/* Dress () leaves a menu field the system's colours: take the parent's */
+	const rgb_color back = Parent () && Parent ()->ViewColor () != B_TRANSPARENT_COLOR ? Parent ()->ViewColor () : kPanel;
+	SetHighColor (back);
+	FillRect (Bounds ());
+	if (Label () && *Label ()) {
+		SetHighColor (on ? kSoft : kMuted);
+		DrawString (Label (), BPoint (Bounds ().left + 1, Baseline (this, f)));
+	}
+	BRect box (f);
+	box.InsetBy (0.5, 0.5);
+	FillRound (this, box, 6, on ? kRaised : kPanel);
+	StrokeRound (this, box, 6, IsFocus () || MenuBar ()->IsFocus () ? kAccentText : kBorder);
+	BString text (MenuItem () ? MenuItem ()->Label () : "");
+	TruncateString (&text, B_TRUNCATE_END, std::max (0.f, box.Width () - 30));
+	SetHighColor (on ? kText : kMuted);
+	DrawString (text, BPoint (box.left + 9, Baseline (this, box)));
+	DrawChevron (this, BPoint (box.right - 12, (box.top + box.bottom) / 2), kMuted);
+	PopState ();
+}
+
+/* BMenuItem::IsSelected () is protected: a member pointer taken through a subclass reaches it */
+struct ItemAccess : BMenuItem {
+	static bool Selected (BMenuItem* i) { return (i->*(&ItemAccess::IsSelected)) (); }
+};
+
+void
+MenuBar::Draw (BRect update)
+{
+	if (!modern) {
+		BMenuBar::Draw (update);
+		return;
+	}
+	BRect b = Bounds ();
+	SetHighColor (kPanel);
+	FillRect (b);
+	SetHighColor (kLine);
+	StrokeLine (b.LeftBottom (), b.RightBottom ());
+	SetDrawingMode (B_OP_ALPHA);
+	for (int32 i = 0; BMenuItem* item = ItemAt (i); ++i) {
+		BRect      r   = item->Frame ();
+		const bool sel = ItemAccess::Selected (item);
+		if (sel) {
+			FillRound (this, r.InsetByCopy (1, 2), 4, kRaised);
+		}
+		SetHighColor (!item->IsEnabled () ? kMuted : sel ? kText : kSoft);
+		DrawString (item->Label (), BPoint (floorf ((r.left + r.right - StringWidth (item->Label ())) / 2), Baseline (this, r)));
+	}
+	SetDrawingMode (B_OP_COPY);
+}
+
+void
+ScrollBar::Draw (BRect update)
+{
+	if (!modern) {
+		BScrollBar::Draw (update);
+		return;
+	}
+	const bool vertical = Orientation () == B_VERTICAL;
+	BRect      b        = Bounds ();
+	SetHighColor (kPanel);
+	FillRect (b);
+	SetHighColor (kLine);
+	vertical ? StrokeLine (b.LeftTop (), b.LeftBottom ()) : StrokeLine (b.LeftTop (), b.RightTop ());
+
+	/* BScrollBar::_UpdateThumbFrame ()'s arithmetic */
+	scroll_bar_info info;
+	get_scroll_bar_info (&info);
+	float min, max, prop, small, large;
+	GetRange (&min, &max);
+	prop = Proportion ();
+	GetSteps (&small, &large);
+	BRect in = b.InsetByCopy (1, 1);
+	float size   = vertical ? in.Height () : in.Width ();
+	float button = (vertical ? in.Width () : in.Height ()) + 1;
+	size -= button * (info.double_arrows ? 4 : 2) + 1;
+
+	SetDrawingMode (B_OP_ALPHA);
+	const bool scrolls = min < max && prop >= 0 && prop < 1;
+	const rgb_color arrow = scrolls ? kMuted : kBorder;
+	auto arrow_at = [&] (float at, bool forward) {
+		BPoint c = vertical ? BPoint ((b.left + b.right) / 2 + 0.5, at) : BPoint (at, (b.top + b.bottom) / 2 + 0.5);
+		DrawChevron (this, c, arrow, forward, !vertical);
+	};
+	const float start = vertical ? in.top : in.left, end = vertical ? in.bottom : in.right;
+	arrow_at (start + button / 2, false);
+	arrow_at (end - button / 2, true);
+	if (info.double_arrows) {
+		arrow_at (start + button * 1.5, true);
+		arrow_at (end - button * 1.5, false);
+	}
+	if (scrolls) {
+		float p = prop == 0 ? std::min (1.f, large / (2 * (max - min))) : prop;
+		float thumb = info.proportional ? std::max ((float)info.min_knob_size, size * p) : info.min_knob_size;
+		thumb = floorf (thumb + 0.5) - 1;
+		float offset = floorf ((Value () - min) / (max - min) * (size - thumb - 1)) + button * (info.double_arrows ? 2 : 1) + 1;
+		BRect t (in);
+		if (vertical) {
+			t.top += offset;
+			t.bottom = t.top + thumb;
+			t.InsetBy (3, 1);
+		} else {
+			t.left += offset;
+			t.right = t.left + thumb;
+			t.InsetBy (1, 3);
+		}
+		FillRound (this, t, 3, kBorder);
+	}
+	SetDrawingMode (B_OP_COPY);
+}
+
+BView*
+ScrollArea (const char* name, BView* target, orientation o, BScrollBar** bar, border_style border)
+{
+	const bool h = o == B_HORIZONTAL;
+	if (!modern) {
+		BScrollView* scroll = new BScrollView (name, target, 0, h, !h, border);
+		*bar                = scroll->ScrollBar (o);
+		return scroll;
+	}
+	BGroupView* group = new BGroupView (h ? B_VERTICAL : B_HORIZONTAL, 0);
+	BScrollView* scroll = new BScrollView (name, target, 0, false, false, B_NO_BORDER);
+	scroll->SetExplicitMinSize (h ? BSize (50, B_SIZE_UNSET) : BSize (B_SIZE_UNSET, 30)); // it scrolls: no need to fit the content
+	group->AddChild (scroll);
+	group->AddChild (*bar = new ScrollBar ("bar", target, 0, 0, o));
+	return group;
 }
 
 /* ---- sliders ------------------------------------------------------------------------ */

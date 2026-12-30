@@ -388,9 +388,8 @@ MixerView::MixerView (ARDOUR::Session* session)
 	_strips->AddView (NewVcaStrips (session)); // behind the others
 	_strips->AddItem (BSpaceLayoutItem::CreateGlue ());
 	/* no wider than its content by itself: it scrolls when the window is narrower */
-	BScrollView* scroll = new BScrollView ("strips", strips, 0, true, false, B_NO_BORDER);
+	BView* scroll = look::ScrollArea ("strips", strips, B_HORIZONTAL, &_hscroll, B_NO_BORDER);
 	scroll->SetExplicitMinSize (BSize (170, B_SIZE_UNSET));
-	_hscroll = scroll->ScrollBar (B_HORIZONTAL);
 	BLayoutBuilder::Group<> (this, B_HORIZONTAL, 0)
 		.Add (scroll)
 		.Add (new BSeparatorView (B_VERTICAL))
@@ -554,7 +553,7 @@ MixerWindow::MixerWindow (ARDOUR::Session* session)
 	, _session (session)
 	, _view (new MixerView (session))
 {
-	BMenuBar* bar  = new BMenuBar ("menu");
+	BMenuBar* bar  = new look::MenuBar ("menu");
 	BMenu*    view = new BMenu ("View");
 	view->AddItem (_narrow = new BMenuItem ("Narrow strips", new BMessage (kMsgNarrow)));
 	_narrow->SetMarked (_view->Narrow ());

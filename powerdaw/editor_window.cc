@@ -1482,7 +1482,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 		std::lock_guard<std::mutex> lm (shortcuts_lock);
 		shortcuts_target = BMessenger (NULL, this);
 	}
-	BMenuBar* bar  = new BMenuBar ("menu");
+	BMenuBar* bar  = new look::MenuBar ("menu");
 	BMenu*    file = new BMenu ("File");
 	file->AddItem (Item ("New session…", kMsgNewSession, 'N', 0, be_app));
 	file->AddItem (Item ("Open session…", kMsgOpenSession, 'O', 0, be_app));
@@ -1591,7 +1591,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	_clock->SetExplicitMinSize (BSize (mono.StringWidth ("0000|00|0000   00:00:00:00") + 8, B_SIZE_UNSET));
 
 	_timeline = new TimelineView (session);
-	_hscroll  = new BScrollBar ("hscroll", NULL, 0, 1000, B_HORIZONTAL);
+	_hscroll  = new look::ScrollBar ("hscroll", NULL, 0, 1000, B_HORIZONTAL);
 
 	BGroupView* headers = new BGroupView (B_VERTICAL, 0);
 	_headers      = headers->GroupLayout ();
@@ -1602,7 +1602,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	BScrollView* header_scroll = new BScrollView ("headers", headers, 0, false, false, B_NO_BORDER);
 	header_scroll->SetExplicitMaxSize (BSize (kHeaderWidth, B_SIZE_UNLIMITED));
 	header_scroll->SetExplicitMinSize (BSize (kHeaderWidth, 0));
-	_vscroll = new BScrollBar ("vscroll", NULL, 0, 0, B_VERTICAL);
+	_vscroll = new look::ScrollBar ("vscroll", NULL, 0, 0, B_VERTICAL);
 
 	/* the track headers beside the timeline */
 	BGroupView* tracks = new BGroupView (B_HORIZONTAL, 0);
@@ -1645,7 +1645,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 		BuildModern (bar, start, stop, tracks);
 	}
 	BRect saved;
-	if (App::Get ()->Settings ().FindRect ("editor_frame", &saved) == B_OK) {
+	if (App::Get ()->Settings ().FindRect (look::EditorFrameSetting (), &saved) == B_OK) {
 		MoveTo (saved.LeftTop ());
 		ResizeTo (saved.Width (), saved.Height ());
 	}

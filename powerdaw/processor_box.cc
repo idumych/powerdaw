@@ -437,7 +437,8 @@ ProcessorBox::ProcessorBox (std::shared_ptr<Route> route)
 {
 	SetViewUIColor (B_PANEL_BACKGROUND_COLOR);
 	_list = new ProcessorListView (route);
-	BScrollView* scroll = new BScrollView ("processors_scroll", _list, 0, false, true, look::Modern () ? B_NO_BORDER : B_FANCY_BORDER);
+	BScrollBar* bar;
+	BView*      scroll = look::ScrollArea ("processors_scroll", _list, B_VERTICAL, &bar, B_FANCY_BORDER);
 	font_height  fh;
 	be_plain_font->GetHeight (&fh);
 	scroll->SetExplicitMinSize (BSize (50, 5 * ceilf (fh.ascent + fh.descent + fh.leading + 4)));

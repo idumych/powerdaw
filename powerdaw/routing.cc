@@ -4,6 +4,7 @@
  * GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "routing.h"
+#include "look.h"
 #include "takes.h"
 #include "app.h"
 #include "automation.h"
@@ -499,7 +500,7 @@ public:
 		SetFlags (Flags () | B_PULSE_NEEDED);
 		_input  = Field ("input", "Input:", true);
 		_output = Field ("output", "Output:", false);
-		_sends  = new BButton ("sends", "Sends…", new BMessage (kMsgShowSends));
+		_sends  = new look::Button ("sends", "Sends…", new BMessage (kMsgShowSends));
 		BLayoutBuilder::Grid<> grid (B_USE_SMALL_SPACING, 2);
 		grid.Add (_input->CreateLabelLayoutItem (), 0, 0)
 			.Add (_input->CreateMenuBarLayoutItem (), 1, 0)
@@ -551,7 +552,7 @@ private:
 		BPopUpMenu* menu = new FilledMenu<BPopUpMenu> (name, [weak, input] (BMenu* m) { FillConnections (m, weak, input); });
 		menu->SetRadioMode (false);
 		menu->SetLabelFromMarked (false);
-		return new BMenuField (name, label, menu);
+		return new look::MenuField (name, label, menu);
 	}
 
 	static void Show (BMenuField* field, std::shared_ptr<IO> io, bool input, bool enabled)

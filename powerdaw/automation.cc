@@ -733,7 +733,7 @@ LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width, BMess
 			sub->AddItem (item);
 		}
 	});
-	_parameter = new BMenuField ("parameter", NULL, parameters);
+	_parameter = new look::MenuField ("parameter", NULL, parameters);
 
 	BPopUpMenu* modes = new BPopUpMenu ("mode");
 	for (auto const& mode : kModes) {
@@ -741,7 +741,7 @@ LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width, BMess
 		m->AddInt32 ("state", mode.state);
 		modes->AddItem (new BMenuItem (mode.name, m));
 	}
-	_mode = new BMenuField ("mode", NULL, modes);
+	_mode = new look::MenuField ("mode", NULL, modes);
 	_mode->SetToolTip ("Manual ignores the automation, Play follows it, Write records the control while playing, "
 	                   "Touch follows it and records while the control is held");
 	_mode->SetExplicitMaxSize (BSize (100, B_SIZE_UNSET));

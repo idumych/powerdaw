@@ -687,8 +687,8 @@ App::CloseViews ()
 	}
 	_mixer = NULL;
 	if (_editor && _editor->Lock ()) {
-		_settings.RemoveName ("editor_frame");
-		_settings.AddRect ("editor_frame", _editor->Frame ());
+		_settings.RemoveName (look::EditorFrameSetting ());
+		_settings.AddRect (look::EditorFrameSetting (), _editor->Frame ());
 		_editor->Quit ();
 	}
 	_editor = NULL;
@@ -909,8 +909,8 @@ App::MessageReceived (BMessage* msg)
 				}
 			} else if (which == 'edit') {
 				if (msg->FindRect ("frame", &frame) == B_OK) {
-					_settings.RemoveName ("editor_frame");
-					_settings.AddRect ("editor_frame", frame);
+					_settings.RemoveName (look::EditorFrameSetting ());
+					_settings.AddRect (look::EditorFrameSetting (), frame);
 				}
 			} else if (which == 'strt') {
 				_start = NULL;
