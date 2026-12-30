@@ -224,7 +224,9 @@ TouchSlider::MouseUp (BPoint where)
 void
 TouchSlider::KeyDown (const char* bytes, int32 count)
 {
-	Touch ();
+	if (bytes[0] != B_TAB) { // that moves the focus, and the key-up goes elsewhere
+		Touch ();
+	}
 	BSlider::KeyDown (bytes, count);
 }
 
