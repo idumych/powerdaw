@@ -21,10 +21,12 @@
 #include <cstdlib>
 
 #include "ardour/audio_backend.h"
+#include "ardour/audio_track.h"
 #include "ardour/audioengine.h"
 #include "ardour/chan_count.h"
 #include "ardour/data_type.h"
 #include "ardour/plugin.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/route_group.h"
 #include "ardour/session.h"
 
@@ -340,14 +342,16 @@ AddTrackWindow::MessageReceived (BMessage* msg)
 					}
 				}
 				RunInApp ([=] {
-					session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true,
+					session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), Config->get_strict_io (),
 					                         instrument, NULL, std::shared_ptr<RouteGroup> (),
 					                         count, name, PresentationInfo::max_order, Normal, true);
 				});
 			} else {
 				RunInApp ([=] {
-					session->new_audio_track (inputs, 2, std::shared_ptr<RouteGroup> (), count, name,
-					                          PresentationInfo::max_order, Normal, true);
+					for (auto const& t : session->new_audio_track (inputs, 2, std::shared_ptr<RouteGroup> (), count, name,
+					                                               PresentationInfo::max_order, Normal, true)) {
+						t->set_strict_io (Config->get_strict_io ()); // as Ardour's Add Track dialog
+					}
 				});
 			}
 			Quit ();

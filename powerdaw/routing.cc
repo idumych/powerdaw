@@ -42,6 +42,7 @@
 #include "ardour/io.h"
 #include "ardour/playlist.h"
 #include "ardour/port.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/region.h"
 #include "ardour/route.h"
 #include "ardour/route_group.h"
@@ -844,8 +845,10 @@ public:
 		int              channels = _channels->Menu ()->FindMarkedIndex () == 0 ? 1 : 2;
 		RunInApp ([session, name, channels] {
 			if (App::Get ()->Session () == session) {
-				session->new_audio_route (channels, 2, std::shared_ptr<RouteGroup> (), 1, name,
-				                          PresentationInfo::AudioBus, PresentationInfo::max_order);
+				for (auto const& r : session->new_audio_route (channels, 2, std::shared_ptr<RouteGroup> (), 1, name,
+				                                               PresentationInfo::AudioBus, PresentationInfo::max_order)) {
+					r->set_strict_io (Config->get_strict_io ());
+				}
 			}
 		});
 		Quit ();

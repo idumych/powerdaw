@@ -33,6 +33,7 @@
 #include "ardour/import_status.h"
 #include "ardour/midi_track.h"
 #include "ardour/plugin_manager.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/smf_source.h"
 #include "ardour/playlist.h"
 #include "ardour/region.h"
@@ -160,7 +161,7 @@ NewMidiTrack (Session* session, std::string name)
 		}
 	}
 	std::replace (name.begin (), name.end (), ':', '-'); // it separates ports from tracks
-	auto made = session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true, synth, NULL,
+	auto made = session->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), Config->get_strict_io (), synth, NULL,
 	                                     std::shared_ptr<RouteGroup> (), 1, name, PresentationInfo::max_order, Normal, true);
 	return made.empty () ? NULL : made.front ();
 }
@@ -220,6 +221,7 @@ Place (Import& import)
 				continue;
 			}
 			track = made.front ();
+			track->set_strict_io (Config->get_strict_io ());
 		}
 		playlists.push_back (track->playlist ());
 		regions.push_back (std::make_pair (RegionFactory::create (whole, true, false), at));

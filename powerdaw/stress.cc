@@ -76,6 +76,7 @@
 #include "ardour/midi_region.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin_insert.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/region_factory.h"
 #include "ardour/route.h"
 #include "ardour/route_group.h"
@@ -365,11 +366,13 @@ AddTrack (bool midi)
 	Session*          s     = TheSession ();
 	const int         count = 1 + Random (2);
 	if (midi) {
-		s->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), true, Pick (KnownPlugins (true)), NULL,
+		s->new_midi_track (ChanCount (DataType::MIDI, 1), ChanCount (DataType::MIDI, 1), Config->get_strict_io (), Pick (KnownPlugins (true)), NULL,
 		                   std::shared_ptr<RouteGroup> (), count, name, PresentationInfo::max_order, Normal, true);
 		return;
 	}
-	s->new_audio_track (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), count, name, PresentationInfo::max_order, Normal, true);
+	for (auto const& t : s->new_audio_track (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), count, name, PresentationInfo::max_order, Normal, true)) {
+		t->set_strict_io (Config->get_strict_io ());
+	}
 }
 
 static void
@@ -889,8 +892,10 @@ static std::vector<Change> changes = {
 	{ "add MIDI track", 6, [] { if (Routes ().size () < most_routes) AddTrack (true); } },
 	{ "add bus", 6, [] {
 		if (Routes ().size () < most_routes) {
-			TheSession ()->new_audio_route (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), 1, "B" + std::to_string (Random (10)),
-			                                PresentationInfo::AudioBus, PresentationInfo::max_order);
+			for (auto const& r : TheSession ()->new_audio_route (1 + Random (2), 2, std::shared_ptr<RouteGroup> (), 1, "B" + std::to_string (Random (10)),
+			                                                     PresentationInfo::AudioBus, PresentationInfo::max_order)) {
+				r->set_strict_io (Config->get_strict_io ());
+			}
 		}
 	} },
 	{ "remove route", 14, [] {
