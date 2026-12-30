@@ -892,7 +892,7 @@ ARDOUR::setup_fpu ()
 		return;
 	}
 
-#if defined(ARCH_X86) && defined(USE_XMMINTRIN)
+#if defined(ARCH_X86) && (defined(__SSE__) || defined(USE_XMMINTRIN))
 	/* see also https://carlh.net/plugins/denormals.php */
 
 	unsigned int MXCSR;
