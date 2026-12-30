@@ -75,7 +75,7 @@ NotesSignature (std::shared_ptr<Region> const& region)
 }
 
 void
-DrawRegionNotes (BView* view, std::shared_ptr<Region> const& region, BRect r, BRect visible, double pixels_per_sample)
+DrawRegionNotes (BView* view, std::shared_ptr<Region> const& region, BRect r, BRect visible, double pixels_per_sample, rgb_color ink)
 {
 	std::shared_ptr<MidiRegion> reg = std::dynamic_pointer_cast<MidiRegion> (region);
 	if (!reg || !visible.IsValid ()) {
@@ -99,7 +99,7 @@ DrawRegionNotes (BView* view, std::shared_ptr<Region> const& region, BRect r, BR
 	float                 row = (bottom - top) / (high - low + 1);
 	samplepos_t           pos = reg->position_sample ();
 	TempoMap::SharedPtr   map = TempoMap::use ();
-	view->SetHighColor (225, 235, 250);
+	view->SetHighColor (ink);
 	for (auto const& n : notes) {
 		float left  = r.left + (map->sample_at (n.time) - pos) * pixels_per_sample;
 		float right = r.left + (map->sample_at (n.time + n.length) - pos) * pixels_per_sample;

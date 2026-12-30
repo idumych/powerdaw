@@ -47,6 +47,9 @@ rgb_color PanelText ();
 rgb_color Document ();     // behind the timeline's rows
 rgb_color DocumentText ();
 rgb_color Line ();         // between rows, headers and strips
+rgb_color Selected ();     // what is selected, where a drag goes
+rgb_color Ruler ();        // behind the timeline's rulers
+rgb_color RulerText ();
 
 /* audio tracks red, MIDI tracks green, buses blue, the master white */
 rgb_color RouteColor (ARDOUR::Route const&);

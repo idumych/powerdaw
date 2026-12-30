@@ -70,7 +70,7 @@
 
 using namespace ARDOUR;
 
-static const float kRowHeight    = 56;
+static float       kRowHeight    = 56; // taller in the modern look: EditorWindow ()
 static const float kHeaderWidth  = 250;
 static const float kDefaultPixelsPerSec = 40;
 static const float kLeastPixelsPerSec   = 0.1; // three hours in a small window
@@ -186,9 +186,9 @@ public:
 		_name->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 
 		_rec  = Toggle (NewRecordButton ("rec", NULL), kMsgTrackRec, index);
-		_mute = Toggle (new BButton ("mute", "Mute", NULL), kMsgTrackMute, index);
-		_solo = Toggle (new BButton ("solo", "Solo", NULL), kMsgTrackSolo, index);
-		_lane = Toggle (new BButton ("lane", "Automation", NULL), kMsgTrackLane, index);
+		_mute = Toggle (new look::Button ("mute", "Mute", NULL, look::Button::Mute), kMsgTrackMute, index);
+		_solo = Toggle (new look::Button ("solo", "Solo", NULL), kMsgTrackSolo, index);
+		_lane = Toggle (new look::Button ("lane", "Automation", NULL), kMsgTrackLane, index);
 		_rec->SetEnabled (_track != NULL);
 		_solo->SetEnabled (!route->is_master ());
 		Set (_lane, lane);
@@ -239,11 +239,14 @@ public:
 
 	void Draw (BRect) override
 	{
-		SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
+		if (look::Modern ()) {
+			look::FillRound (this, BRect (0, 4, 2, Bounds ().bottom - 4), 1, look::RouteColor (*_route));
+		}
+		SetHighColor (look::Line ());
 		StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
 		StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 		if (_mark != MarkNone) {
-			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			SetHighColor (look::Selected ());
 			float y = _mark == MarkTop ? 0 : Bounds ().bottom - 2;
 			FillRect (BRect (0, y, Bounds ().right, y + 2));
 		}
@@ -704,8 +707,10 @@ public:
 	{
 		Temporal::TempoMap::fetch (); // the first draw can come before the first pulse
 		BRect     b    = Bounds ();
-		rgb_color base = ui_color (B_DOCUMENT_BACKGROUND_COLOR);
-		rgb_color line = tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT);
+		const bool modern = look::Modern ();
+		rgb_color  base   = look::Document ();
+		rgb_color  line   = look::Line ();
+		std::shared_ptr<Route> clicked = _clicked.lock ();
 
 		/* rows and regions */
 		PushState ();
@@ -714,7 +719,11 @@ public:
 		float y = kRulerHeight - _vscroll;
 		for (size_t i = 0; i < _routes.size (); y += RowHeight (i++)) {
 			BRect row (b.left, y, b.right, y + kRowHeight - 1);
-			SetHighColor (i % 2 ? tint_color (base, 1.04) : base);
+			if (modern) {
+				SetHighColor (_routes[i] == clicked ? make_color (17, 26, 47) : base); // the mockup's selected row
+			} else {
+				SetHighColor (i % 2 ? tint_color (base, 1.04) : base);
+			}
 			FillRect (row & update);
 			SetHighColor (line);
 			StrokeLine (row.LeftBottom (), row.RightBottom ());
@@ -728,24 +737,24 @@ public:
 			}
 			for (auto const& reg : RegionsByLayer (t->playlist ())) {
 				if (_drag == DragNone || !IsIn (_selection, reg)) {
-					DrawRegion (reg, y, update);
+					DrawRegion (reg, y, update, *t);
 				}
 			}
 		}
 		if (y <= b.bottom) {
-			SetHighColor (tint_color (base, B_DARKEN_1_TINT));
+			SetHighColor (modern ? base : tint_color (base, B_DARKEN_1_TINT));
 			FillRect (BRect (b.left, y, b.right, b.bottom) & update);
 		}
 		if (_drag != DragNone && _selected) { // above every row they're dragged over
 			int down = _drag_row - RowOf (_selected_track);
 			for (auto const& r : _selection) {
-				DrawRegion (r.region, RowTop (RowOf (r.track) + down), update);
+				DrawRegion (r.region, RowTop (RowOf (r.track) + down), update, *r.track);
 			}
 		}
 		if (_band) {
 			SetDrawingMode (B_OP_ALPHA);
 			SetBlendingMode (B_CONSTANT_ALPHA, B_ALPHA_OVERLAY);
-			rgb_color color = ui_color (B_NAVIGATION_BASE_COLOR);
+			rgb_color color = modern ? look::kAccent : ui_color (B_NAVIGATION_BASE_COLOR);
 			color.alpha     = 60;
 			SetHighColor (color);
 			FillRect (BandFrame ());
@@ -757,7 +766,7 @@ public:
 		if (!_area.IsEmpty ()) {
 			SetDrawingMode (B_OP_ALPHA);
 			SetBlendingMode (B_CONSTANT_ALPHA, B_ALPHA_OVERLAY);
-			rgb_color color = ui_color (B_KEYBOARD_NAVIGATION_COLOR);
+			rgb_color color = look::Selected ();
 			for (auto const& t : _area.tracks) {
 				float top = RowTop (RowOf (t));
 				BRect frame (X (_area.start), top, X (_area.end), top + kRowHeight - 2);
@@ -771,7 +780,7 @@ public:
 			SetDrawingMode (B_OP_COPY);
 		}
 		if (_drop_line >= 0) {
-			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			SetHighColor (look::Selected ());
 			float top = RowTop (_drop_line);
 			FillRect (BRect (b.left, top - 1, b.right, top + 1));
 		}
@@ -779,9 +788,9 @@ public:
 
 		/* ruler */
 		BRect ruler (b.left, 0, b.right, kTimeRulerHeight - 1);
-		SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
+		SetHighColor (look::Ruler ());
 		FillRect (ruler & update);
-		SetHighUIColor (B_PANEL_TEXT_COLOR);
+		SetHighColor (look::RulerText ());
 		SetFont (be_plain_font);
 		SetFontSize (be_plain_font->Size () * 0.85);
 		/* minor ticks at least 14 px apart, a label every 5 (room for "0:00.00") */
@@ -799,8 +808,12 @@ public:
 				break;
 			}
 			bool major = n % 5 == 0;
-			StrokeLine (BPoint (x, kTimeRulerHeight - (major ? 9 : 4)), BPoint (x, kTimeRulerHeight - 1));
+			if (modern) {
+				SetHighColor (major ? look::kAccentLine : look::Mix (look::kAccentDim, look::kAccentLine, 0.6));
+			}
+			StrokeLine (BPoint (x, (modern && major) ? 0 : kTimeRulerHeight - (major ? 9 : 4)), BPoint (x, kTimeRulerHeight - 1));
 			if (major) {
+				SetHighColor (look::RulerText ());
 				double  t = n * step;
 				int     m = (int)(t / 60);
 				BString label;
@@ -821,7 +834,7 @@ public:
 		samplepos_t loop_start, loop_end;
 		if (LoopRange (loop_start, loop_end)) {
 			float l = X (loop_start), r = X (loop_end);
-			SetHighColor (90, 170, 90);
+			SetHighColor (modern ? make_color (61, 220, 151) : make_color (90, 170, 90));
 			FillRect (BRect (l, 1, r, 4) & update);
 		}
 		DrawPunch (this, _session, Scale (), update);
@@ -830,6 +843,11 @@ public:
 		/* where MovePlayhead () put it, not where it is by now: a line drawn (or
 		 * clipped away) anywhere else would never be erased */
 		float playhead = floorf (X (_playhead));
+		if (modern) { // 2 px, as wide as Pulse () erases
+			SetHighColor (_session->actively_recording () ? look::kRecord : look::kText);
+			FillRect (BRect (playhead, 0, playhead + 1, b.bottom));
+			return;
+		}
 		SetHighColor (_session->actively_recording () ? (rgb_color) { 220, 40, 40, 255 } : (rgb_color) { 230, 60, 40, 255 });
 		StrokeLine (BPoint (playhead, 0), BPoint (playhead, b.bottom));
 	}
@@ -849,7 +867,7 @@ public:
 	}
 
 	/* one region in the row starting at y, shown as the current drag would leave it */
-	void DrawRegion (std::shared_ptr<Region> const& reg, float y, BRect update)
+	void DrawRegion (std::shared_ptr<Region> const& reg, float y, BRect update, Track const& track)
 	{
 		bool  sel = IsIn (_selection, reg);
 		BRect r    = RegionFrame (reg, y);
@@ -865,34 +883,50 @@ public:
 		if (!r.Intersects (update)) {
 			return;
 		}
-		rgb_color fill = { 96, 140, 190, 255 };
-		if (reg->muted ()) {
-			fill = (rgb_color) { 160, 160, 160, 255 };
+		const bool  modern = look::Modern ();
+		const float round  = modern ? 6 : 3;
+		rgb_color   ink    = { 225, 235, 250, 255 }; // of the waveform and the notes
+		rgb_color   fill   = { 96, 140, 190, 255 };
+		rgb_color   edge;
+		if (modern) {
+			/* a dark card in the track's colour */
+			rgb_color color = reg->muted () ? look::kMuted : look::RouteColor (track);
+			fill = look::Mix (look::kCard, color, 0.14);
+			edge = look::Mix (look::kBorder, color, 0.5);
+			ink  = look::Mix (color, look::kText, 0.2);
+		} else {
+			if (reg->muted ()) {
+				fill = (rgb_color) { 160, 160, 160, 255 };
+			}
+			edge = tint_color (fill, B_DARKEN_3_TINT);
 		}
 		SetHighColor (fill);
-		FillRoundRect (r, 3, 3);
-		SetHighColor (tint_color (fill, B_DARKEN_3_TINT));
-		StrokeRoundRect (r, 3, 3);
-		DrawWaveform (reg, wave, r & update);
-		DrawRegionNotes (this, reg, wave, r & update, _pps / _session->nominal_sample_rate ());
+		FillRoundRect (r, round, round);
+		SetHighColor (edge);
+		StrokeRoundRect (r, round, round);
+		DrawWaveform (reg, wave, r & update, ink);
+		DrawRegionNotes (this, reg, wave, r & update, _pps / _session->nominal_sample_rate (), ink);
 		DrawFades (this, reg, r, update, Scale ().pixels_per_sample, sel && _drag == DragFade ? _fade : FadeNone, _fade_length);
 		if (sel) {
-			SetHighUIColor (B_KEYBOARD_NAVIGATION_COLOR);
+			SetHighColor (look::Selected ());
 			SetPenSize (2);
-			StrokeRoundRect (r.InsetByCopy (1, 1), 3, 3);
+			StrokeRoundRect (r.InsetByCopy (1, 1), round, round);
 			SetPenSize (1);
 		}
-		SetHighColor (255, 255, 255);
+		SetHighColor (modern ? look::kText : make_color (255, 255, 255));
 		PushState ();
 		BRegion clip (r.InsetByCopy (2, 0));
 		ConstrainClippingRegion (&clip);
+		if (modern) {
+			SetDrawingMode (B_OP_OVER);
+		}
 		DrawString (RegionLabel (reg).c_str (), BPoint (r.left + (HasFadeHandles (reg, r) ? 18 : 4), r.top + 13));
 		PopState ();
 	}
 
 	/* peaks of the first channel, one column per pixel, from the peak files
 	 * libardour keeps next to the sources */
-	void DrawWaveform (std::shared_ptr<Region> const& reg, BRect r, BRect update)
+	void DrawWaveform (std::shared_ptr<Region> const& reg, BRect r, BRect update, rgb_color ink)
 	{
 		std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion> (reg);
 		BRect visible = r & update;
@@ -911,7 +945,7 @@ public:
 		samplecnt_t got   = ar->read_peaks (&peaks[0], n, ar->start_sample () + (samplecnt_t)(from * spp), (samplecnt_t)(n * spp), 0, spp);
 		float mid  = (r.top + 16 + r.bottom) / 2;
 		float half = (r.bottom - r.top - 18) / 2;
-		SetHighColor (225, 235, 250);
+		SetHighColor (ink);
 		for (samplecnt_t i = first - from; i < got && i <= last - from; ++i) {
 			if (peaks[i].max < peaks[i].min) {
 				continue;
@@ -1408,6 +1442,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	, _runner (NULL)
 	, _region_signature (0)
 {
+	kRowHeight = look::Modern () ? 72 : 56; // closer to the mockup's 86, with room for 30 tracks
 	{
 		std::lock_guard<std::mutex> lm (shortcuts_lock);
 		shortcuts_target = BMessenger (NULL, this);
@@ -1523,6 +1558,7 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	_headers      = headers->GroupLayout ();
 	_header_group = headers;
 	_headers->AddItem (BSpaceLayoutItem::CreateGlue ());
+	look::Dress (headers);
 	/* the headers scroll with the timeline's rows: no bars of their own */
 	BScrollView* header_scroll = new BScrollView ("headers", headers, 0, false, false, B_NO_BORDER);
 	header_scroll->SetExplicitMaxSize (BSize (kHeaderWidth, B_SIZE_UNLIMITED));
@@ -1619,6 +1655,7 @@ EditorWindow::RebuildTracks ()
 		TrackHeader* h = new TrackHeader (r, index, !mine.empty (), this, [this, index] (float y, bool drop) { DragTrack (index, y, drop); });
 		/* after the ruler strut, before the glue */
 		_headers->AddView (place++, h);
+		look::Dress (h);
 		_header_views.push_back (h);
 		lanes.push_back (mine);
 		for (size_t n = 0; n < mine.size (); ++n) {
@@ -1629,6 +1666,7 @@ EditorWindow::RebuildTracks ()
 			remove->AddInt32 ("lane", n);
 			_lane_views.push_back (new LaneHeader (mine[n], kHeaderWidth, add, remove));
 			_headers->AddView (place++, _lane_views.back ());
+			look::Dress (_lane_views.back ());
 		}
 		++index;
 	}

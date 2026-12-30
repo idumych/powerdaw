@@ -507,10 +507,11 @@ AutomationLane::Draw (BView* view, BRect lane, BRect update, TimeScale const& sc
 	if (!lane.Intersects (update)) {
 		return;
 	}
-	rgb_color back = tint_color (ui_color (B_DOCUMENT_BACKGROUND_COLOR), 1.08);
+	const bool modern = look::Modern ();
+	rgb_color  back   = modern ? look::kPanel : tint_color (ui_color (B_DOCUMENT_BACKGROUND_COLOR), 1.08);
 	view->SetHighColor (back);
 	view->FillRect (lane & update);
-	view->SetHighColor (tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT));
+	view->SetHighColor (look::Line ());
 	view->StrokeLine (lane.LeftBottom (), lane.RightBottom ());
 
 	ControlPtr c = control ();
@@ -518,9 +519,9 @@ AutomationLane::Draw (BView* view, BRect lane, BRect update, TimeScale const& sc
 		return;
 	}
 	const bool         stepped = c->alist ()->interpolation () == Evoral::ControlList::Discrete;
-	const rgb_color    text    = ui_color (B_DOCUMENT_TEXT_COLOR);
+	const rgb_color    text    = look::DocumentText ();
 	const rgb_color    off     = mix_color (text, back, 128);
-	const rgb_color    line    = c->automation_state () == Off ? off : make_color (200, 90, 20);
+	const rgb_color    line    = c->automation_state () == Off ? off : modern ? look::kWarn : make_color (200, 90, 20);
 	std::vector<Point> points  = Points ();
 	size_t             shown   = points.size (); // the selected one
 
@@ -544,6 +545,9 @@ AutomationLane::Draw (BView* view, BRect lane, BRect update, TimeScale const& sc
 	BRegion clip (lane & update);
 	view->ConstrainClippingRegion (&clip);
 	view->SetHighColor (line);
+	if (modern) {
+		view->SetPenSize (2);
+	}
 	BPoint last (lane.left, Y (lane, points[0].value));
 	for (Point const& p : points) {
 		BPoint to (scale.X (p.at), Y (lane, p.value));
@@ -565,10 +569,14 @@ AutomationLane::Draw (BView* view, BRect lane, BRect update, TimeScale const& sc
 		if (at.x < update.left - 5 || at.x > update.right + 5) {
 			continue;
 		}
-		float r = i == shown ? 4 : 2;
+		float r = i == shown ? 4 : modern ? 3 : 2;
 		BRect box (at.x - r, at.y - r, at.x + r, at.y + r);
-		view->SetHighColor (i == shown ? ui_color (B_KEYBOARD_NAVIGATION_COLOR) : line);
-		view->FillRect (box);
+		view->SetHighColor (i == shown ? look::Selected () : line);
+		if (modern) {
+			view->FillEllipse (box);
+		} else {
+			view->FillRect (box);
+		}
 	}
 	view->PopState ();
 
@@ -735,8 +743,8 @@ LaneHeader::LaneHeader (std::shared_ptr<AutomationLane> lane, float width, BMess
 	_value->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, B_SIZE_UNSET));
 	_value->SetAlignment (B_ALIGN_RIGHT);
 
-	_add    = new BButton ("add", "+", add);
-	_remove = new BButton ("remove", "−", remove);
+	_add    = new look::Button ("add", "+", add, look::Button::Plain, look::Button::Plus);
+	_remove = new look::Button ("remove", "−", remove, look::Button::Plain, look::Button::Minus);
 	_add->SetToolTip ("Shows one more lane, for another parameter");
 	_remove->SetToolTip ("Hides this lane. Its automation stays");
 	const float side = _parameter->PreferredSize ().height;
@@ -771,7 +779,7 @@ LaneHeader::AttachedToWindow ()
 void
 LaneHeader::Draw (BRect)
 {
-	SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
+	SetHighColor (look::Line ());
 	StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
 	StrokeLine (Bounds ().RightTop (), Bounds ().RightBottom ());
 }

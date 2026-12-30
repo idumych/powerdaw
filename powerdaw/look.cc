@@ -8,6 +8,7 @@
 #include <InterfaceDefs.h>
 #include <ListView.h>
 #include <MenuBar.h>
+#include <MenuField.h>
 #include <ScrollBar.h>
 #include <Slider.h>
 #include <String.h>
@@ -51,6 +52,9 @@ rgb_color Panel () { return modern ? kPanel : ui_color (B_PANEL_BACKGROUND_COLOR
 rgb_color PanelText () { return modern ? kText : ui_color (B_PANEL_TEXT_COLOR); }
 rgb_color Document () { return modern ? kGround : ui_color (B_DOCUMENT_BACKGROUND_COLOR); }
 rgb_color DocumentText () { return modern ? kText : ui_color (B_DOCUMENT_TEXT_COLOR); }
+rgb_color Selected () { return modern ? kAccent : ui_color (B_KEYBOARD_NAVIGATION_COLOR); }
+rgb_color Ruler () { return modern ? kAccentDim : ui_color (B_PANEL_BACKGROUND_COLOR); }
+rgb_color RulerText () { return modern ? kAccentText : ui_color (B_PANEL_TEXT_COLOR); }
 rgb_color Line () { return modern ? kLine : tint_color (ui_color (B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT); }
 
 rgb_color
@@ -89,8 +93,9 @@ StrokeRound (BView* v, BRect r, float radius, rgb_color c)
 void
 Dress (BView* v)
 {
-	/* PowerMix has the system's menu bar too: it's the same in every window */
-	if (!modern || dynamic_cast<BScrollBar*> (v) || (dynamic_cast<BMenuBar*> (v) && v->Window () && v->Window ()->KeyMenuBar () == v)) {
+	/* PowerMix has the system's menu bar too: it's the same in every window. A menu field
+	 * draws its text in the system's colours: it stays light to be read. */
+	if (!modern || dynamic_cast<BScrollBar*> (v) || dynamic_cast<BMenuField*> (v) || (dynamic_cast<BMenuBar*> (v) && v->Window () && v->Window ()->KeyMenuBar () == v)) {
 		return;
 	}
 	const bool field = dynamic_cast<BListView*> (v) || dynamic_cast<BTextView*> (v);

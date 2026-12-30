@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <GraphicsDefs.h>
 #include <Rect.h>
 #include <SupportDefs.h>
 
@@ -39,7 +40,7 @@ Temporal::Beats SourceOffset (std::shared_ptr<ARDOUR::MidiRegion> const&);
 uint64 NotesSignature (std::shared_ptr<ARDOUR::Region> const&);
 
 /* the region's notes in its timeline box: r is the untrimmed box, visible the part to draw */
-void DrawRegionNotes (BView*, std::shared_ptr<ARDOUR::Region> const&, BRect r, BRect visible, double pixels_per_sample);
+void DrawRegionNotes (BView*, std::shared_ptr<ARDOUR::Region> const&, BRect r, BRect visible, double pixels_per_sample, rgb_color ink);
 
 /* The rest is for the app thread (use RunInApp). */
 

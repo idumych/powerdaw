@@ -3,6 +3,7 @@
  * changes and the markers above the timeline. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "ruler.h"
+#include "look.h"
 #include "app.h"
 #include "routing.h"
 #include "snap.h"
@@ -93,7 +94,8 @@ SongRuler::DrawBars (BView* view, TimeScale const& scale) const
 	const float              bottom  = kBarsTop + kBarsHeight - 1;
 	size_t                   change  = 0;
 
-	view->SetHighUIColor (B_PANEL_TEXT_COLOR);
+	const bool modern = look::Modern ();
+	view->SetHighColor (look::RulerText ());
 	for (Beats at = timepos_t (scale.Sample (0)).beats ();;) {
 		Bar   bar   = BarAt (at);
 		float x     = XOf (scale, bar.from);
@@ -110,7 +112,11 @@ SongRuler::DrawBars (BView* view, TimeScale const& scale) const
 		}
 		if ((bar.number - 1) % ticks == 0) {
 			bool major = (bar.number - 1) % numbers == 0;
-			view->StrokeLine (BPoint (x, bottom - (major ? 9 : 5)), BPoint (x, bottom));
+			if (modern) {
+				view->SetHighColor (major ? look::kAccentLine : look::Mix (look::kAccentDim, look::kAccentLine, 0.6));
+			}
+			view->StrokeLine (BPoint (x, (modern && major) ? kBarsTop : bottom - (major ? 9 : 5)), BPoint (x, bottom));
+			view->SetHighColor (look::RulerText ());
 			if (major) {
 				BString label;
 				label << bar.number;
@@ -147,11 +153,17 @@ SongRuler::DrawBars (BView* view, TimeScale const& scale) const
 void
 SongRuler::DrawTag (BView* view, Tag const& t, bool selected) const
 {
-	/* the text is dark on both, whatever the system's colours are */
-	rgb_color fill = t.marker < 0 ? (rgb_color) { 200, 214, 235, 255 } : (rgb_color) { 245, 205, 100, 255 };
+	/* the text is dark on both, whatever the system's colours are; light on the modern tempo's */
+	const bool modern = look::Modern ();
+	rgb_color  fill   = t.marker < 0 ? (rgb_color) { 200, 214, 235, 255 } : (rgb_color) { 245, 205, 100, 255 };
+	rgb_color  ink    = { 0, 0, 0, 255 };
+	if (modern) {
+		fill = t.marker < 0 ? look::kAccentLine : look::kWarn;
+		ink  = t.marker < 0 ? look::kText : look::kGround;
+	}
 	view->SetHighColor (fill);
 	view->FillRect (t.frame);
-	view->SetHighColor (tint_color (fill, selected ? B_DARKEN_MAX_TINT : B_DARKEN_3_TINT));
+	view->SetHighColor (modern ? (selected ? look::kText : look::Mix (fill, look::kGround, 0.4)) : tint_color (fill, selected ? B_DARKEN_MAX_TINT : B_DARKEN_3_TINT));
 	view->StrokeRect (t.frame);
 	view->StrokeLine (t.frame.LeftTop (), BPoint (t.frame.left, t.marker < 0 ? kBarsTop + kBarsHeight - 1 : kRulerHeight - 2));
 	if (selected) {
@@ -162,7 +174,7 @@ SongRuler::DrawTag (BView* view, Tag const& t, bool selected) const
 		BString text (t.text);
 		view->TruncateString (&text, B_TRUNCATE_END, room);
 		rgb_color low = view->LowColor ();
-		view->SetHighColor (0, 0, 0);
+		view->SetHighColor (ink);
 		view->SetLowColor (fill);
 		view->DrawString (text, BPoint (t.frame.left + 5, t.frame.bottom - 3));
 		view->SetLowColor (low);
@@ -179,11 +191,11 @@ SongRuler::Draw (BView* view, BRect update, TimeScale const& scale)
 	view->PushState ();
 	BRegion clip (strips & update);
 	view->ConstrainClippingRegion (&clip);
-	view->SetHighUIColor (B_PANEL_BACKGROUND_COLOR);
-	view->SetLowUIColor (B_PANEL_BACKGROUND_COLOR);
+	view->SetHighColor (look::Ruler ());
+	view->SetLowColor (look::Ruler ());
 	view->FillRect (strips);
 	DrawBars (view, scale);
-	view->SetHighUIColor (B_PANEL_BACKGROUND_COLOR, B_DARKEN_2_TINT);
+	view->SetHighColor (look::Modern () ? look::kAccentLine : look::Line ());
 	for (float y : { kMarkersTop - 1, kRulerHeight - 1 }) {
 		view->StrokeLine (BPoint (strips.left, y), BPoint (strips.right, y));
 	}
@@ -331,13 +343,20 @@ public:
 		SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, kRulerHeight - 1));
 	}
 
+	/* after the snap field has taken the system's colours: see look::Dress () */
+	void AllAttached () override
+	{
+		BView::AllAttached ();
+		look::Dress (this);
+	}
+
 	void Draw (BRect) override
 	{
 		static const struct { const char* name; float bottom; } strips[] = {
 			{ "Time", kBarsTop }, { "Bars", kMarkersTop }, { "Markers", kRulerHeight },
 		};
 		SetFontSize (be_plain_font->Size () * 0.85);
-		SetHighUIColor (B_PANEL_TEXT_COLOR);
+		SetHighColor (look::Modern () ? look::kMuted : ui_color (B_PANEL_TEXT_COLOR));
 		for (auto const& s : strips) {
 			DrawString (s.name, BPoint (Bounds ().right - StringWidth (s.name) - 8, s.bottom - 6));
 		}

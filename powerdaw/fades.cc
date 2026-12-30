@@ -3,6 +3,7 @@
  * of audio regions. GPL-2.0-or-later, like the rest of Ardour.
  */
 #include "fades.h"
+#include "look.h"
 
 #include "app.h"
 #include "takes.h"
@@ -521,7 +522,7 @@ DrawFades (BView* view, std::shared_ptr<Region> const& reg, BRect r, BRect updat
 				shade.Close ();
 				view->SetDrawingMode (B_OP_ALPHA);
 				view->SetBlendingMode (B_CONSTANT_ALPHA, B_ALPHA_OVERLAY);
-				view->SetHighColor (20, 40, 80, 110);
+				view->SetHighColor (look::Modern () ? make_color (0, 0, 0, 120) : make_color (20, 40, 80, 110));
 				view->MovePenTo (B_ORIGIN);
 				view->FillShape (&shade);
 				view->SetDrawingMode (B_OP_COPY);
@@ -537,7 +538,7 @@ DrawFades (BView* view, std::shared_ptr<Region> const& reg, BRect r, BRect updat
 			BRect handle = HandleFrame (ar, r, pps, end, length);
 			view->SetHighColor (active ? (rgb_color) { 255, 225, 110, 255 } : (rgb_color) { 150, 165, 185, 255 });
 			view->FillRect (handle);
-			view->SetHighColor (30, 50, 80);
+			view->SetHighColor (look::Modern () ? look::kGround : make_color (30, 50, 80));
 			view->StrokeRect (handle);
 		}
 		if (end == dragged) {
