@@ -6459,6 +6459,9 @@ Session::save_as (SaveAs& saveas)
 			if (save_state_full ("", saveas.include_media ? SaveSnapshot : SaveAsSession) != 0) {
 				throw Glib::FileError (Glib::FileError::NO_SPACE_LEFT, "the session file could not be written");
 			}
+			if (get_record_enabled ()) {
+				save_state_full ("", SavePending); // see save_state
+			}
 
 			/* the old session stays as it was last saved: its pending state went into the new one */
 			for (auto const& suffix : { pending_suffix, recordlog_suffix }) {

@@ -169,7 +169,7 @@ private:
 	void finish_capture (std::shared_ptr<ChannelList const> c);
 	void reset_capture ();
 
-	void loop (samplepos_t);
+	void loop (samplepos_t, samplecnt_t loop_length);
 
 	CaptureInfos       capture_info;
 	mutable PBD::Mutex capture_info_lock;
@@ -179,6 +179,7 @@ private:
 	std::optional<samplepos_t> _capture_start_sample;
 
 	samplecnt_t   _capture_captured;
+	samplecnt_t   _loop_fill; ///< audio: part of _capture_captured before recording joined a running loop
 	bool          _was_recording;
 	bool          _xrun_flag;
 	XrunPositions _xruns;

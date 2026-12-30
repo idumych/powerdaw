@@ -50,6 +50,7 @@ PBD::Signal<void()> DiskWriter::Overrun;
 DiskWriter::DiskWriter (Session& s, Track& t, string const & str, DiskIOProcessor::Flag f)
 	: DiskIOProcessor (s, t, X_("recorder:") + str, f, Temporal::TimeDomainProvider (Config->get_default_automation_time_domain()))
 	, _capture_captured (0)
+	, _loop_fill (0)
 	, _was_recording (false)
 	, _xrun_flag (false)
 	, _first_recordable_sample (max_samplepos)
@@ -510,11 +511,8 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 	if (loop_loc) {
 		get_location_times (loop_loc, &loop_start, &loop_end, &loop_length);
 
-		if (_was_recording && _transport_looped && _capture_captured >= loop_length.samples()) {
-			samplecnt_t remain = _capture_captured - loop_length.samples();
-			_capture_captured = loop_length.samples();
-			loop (_transport_loop_sample);
-			_capture_captured = remain;
+		if (_transport_looped) {
+			loop (_transport_loop_sample, loop_length.samples ());
 		}
 
 	} else {
@@ -554,6 +552,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 
 		if (rec_nframes && !_was_recording) {
 			_capture_captured = 0;
+			_loop_fill = 0;
 			_xrun_flag = false;
 
 			if (loop_loc) {
@@ -571,20 +570,14 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 					_capture_captured  -= _playback_offset + _capture_offset;
 				}
 
-				if (_capture_captured > 0) {
-					/* when enabling record while already looping,
-					 * zero fill region back to loop-start.
+				if (!c->empty ()) {
+					/* when enabling record while already looping, the
+					 * audio region starts there, see finish_capture()
 					 */
-					for (auto const& chaninfo : *c) {
-						for (samplecnt_t s = 0; s < _capture_captured; ++s) {
-							chaninfo->wbuf->write_one (0); // TODO: optimize
-						}
-					}
+					_loop_fill = std::max<samplecnt_t> (0, _capture_captured);
 				}
-				RecordInfo (_capture_start_sample.value (), loop_loc->length ().samples ()); // EMIT SIGNAL
-			} else {
-				RecordInfo (_capture_start_sample.value (), 0); // EMIT SIGNAL
 			}
+			RecordInfo (_capture_start_sample.value () + _loop_fill, 0); // EMIT SIGNAL
 
 			if (_midi_write_source) {
 				assert (_capture_start_sample);
@@ -735,7 +728,8 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				   reconstruct their actual time; future clever MIDI looping should
 				   probably be implemented in the source instead of here.
 				*/
-				const samplecnt_t loop_offset = _loop_offset.load ();
+				/* after a wrap, _loop_offset follows only when the latency has passed too */
+				const samplecnt_t loop_offset = _loop_offset.load () + (_transport_looped ? loop_length.samples () : 0);
 				const samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
 				if (event_time < 0 || event_time < _capture_start_sample.value ()) {
 					/* Event out of range, skip. (_first_recordable_sample includes
@@ -865,16 +859,23 @@ DiskWriter::finish_capture (std::shared_ptr<ChannelList const> c)
 	_first_recordable_sample = max_samplepos;
 	_last_recordable_sample = max_samplepos;
 
-	if (_capture_captured == 0) {
+	const samplecnt_t fill = _loop_fill;
+	_loop_fill = std::max<samplecnt_t> (0, fill - _capture_captured); // the loop can have been made shorter
+
+	if (_capture_captured <= fill) {
+		_capture_captured = 0;
 		return;
 	}
 
 	CaptureInfo* ci = new CaptureInfo ();
 
 	assert (_capture_start_sample);
-	ci->start   =  _capture_start_sample.value ();
-	ci->samples = _capture_captured;
+	ci->start   =  _capture_start_sample.value () + fill;
+	ci->samples = _capture_captured - fill;
 	ci->xruns   = _xruns;
+	for (auto& x : ci->xruns) {
+		x -= fill;
+	}
 	_xruns.clear ();
 
 	if (_session.transport_state_rolling ()) {
@@ -1064,6 +1065,8 @@ DiskWriter::reset_capture ()
 	}
 
 	_accumulated_capture_offset = 0;
+	_capture_captured = 0; // it was in the buffers
+	_loop_fill = 0;
 	_capture_start_sample.reset ();
 	_was_recording = false;
 }
@@ -1087,7 +1090,7 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 		total = vector.len[0] + vector.len[1];
 
 		if (total == 0 || (total < _chunk_samples && !force_flush && _was_recording)) {
-			goto out;
+			continue; // the other channels can have more
 		}
 
 		/* if there are 2+ chunks of disk i/o possible for
@@ -1340,7 +1343,7 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 			written = std::min (written, chan->write_source->length ().samples () - chan->write_source->last_capture_start_sample ());
 		}
 	}
-	if (written != max_samplecnt) {
+	if (written != max_samplecnt && !capture_info.empty ()) {
 		samplecnt_t surplus = -written;
 		for (auto const* ci : capture_info) {
 			surplus += ci->samples;
@@ -1357,6 +1360,11 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 			surplus -= last->samples;
 			delete last;
 			capture_info.pop_back ();
+		}
+		if (capture_info.empty ()) {
+			// nothing is left: the next take must not go on in these files
+			reset_write_sources (false);
+			reset_capture ();
 		}
 	}
 
@@ -1501,11 +1509,13 @@ DiskWriter::transport_looped (samplepos_t transport_sample)
 }
 
 void
-DiskWriter::loop (samplepos_t transport_sample)
+DiskWriter::loop (samplepos_t transport_sample, samplecnt_t loop_length)
 {
-	_transport_looped = false;
-	if (_was_recording) {
-		PBD::Mutex::Lock lm (capture_info_lock);
+	PBD::Mutex::Lock lm (capture_info_lock); // the butler finishes the capture when the transport stops
+	if (_was_recording && _capture_captured >= loop_length) {
+		_transport_looped = false;
+		const samplecnt_t remain = _capture_captured - loop_length;
+		_capture_captured = loop_length;
 		// all we need to do is finish this capture, with modified capture length
 		std::shared_ptr<ChannelList const> c = channels.reader();
 
@@ -1520,6 +1530,8 @@ DiskWriter::loop (samplepos_t transport_sample)
 		_first_recordable_sample = transport_sample; // mild lie
 		_last_recordable_sample = max_samplepos;
 		_was_recording = true;
+		_capture_captured = remain;
+		RecordInfo (transport_sample, 0); /* EMIT SIGNAL */
 	}
 
 	/* Here we only keep track of the length of the captured loops so monotonic

@@ -3071,6 +3071,7 @@ LuaBindings::common (lua_State* L)
 
 		.addFunction ("set_sample_rate", &AudioBackend::set_sample_rate)
 		.addFunction ("set_buffer_size", &AudioBackend::set_buffer_size)
+		.addFunction ("set_midi_option", &AudioBackend::set_midi_option)
 		.addFunction ("set_peridod_size", &AudioBackend::set_peridod_size)
 
 		.addFunction ("enumerate_drivers", &AudioBackend::enumerate_drivers)
