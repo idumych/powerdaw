@@ -871,7 +871,14 @@ Session::save_state (string snapshot_name, bool pending, bool switch_to_snapshot
 			sd = ArchiveWithAllSources;
 		}
 	}
-	return save_state_full (snapshot_name, sd);
+	const int rv = save_state_full (snapshot_name, sd);
+
+	if (rv == 0 && (sd == SaveSnapshot || sd == SaveSnapshotAndSwitch) && get_record_enabled ()) {
+		/* it removed the pending state, without which the next take
+		 * can't be recovered after a crash */
+		save_state_full ("", SavePending);
+	}
+	return rv;
 
 }
 

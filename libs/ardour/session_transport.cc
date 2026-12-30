@@ -638,10 +638,11 @@ Session::start_transport (bool after_loop)
 bool
 Session::need_declick_before_locate () const
 {
-	/* At this time (July 2020) only audio playback from disk readers is
-	   de-clicked. MIDI tracks with audio output really need it too.
+	/* MIDI tracks with audio output need it too, and without it the transport
+	   doesn't stop: what MIDI tracks have recorded but not put in regions yet
+	   would be thrown away by the locate.
 	*/
-	return naudiotracks() > 0;
+	return true;
 }
 
 bool

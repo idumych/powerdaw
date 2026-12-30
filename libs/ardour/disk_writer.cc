@@ -68,7 +68,7 @@ DiskWriter::DiskWriter (Session& s, Track& t, string const & str, DiskIOProcesso
 	_record_enabled.store (0);
 	_record_safe.store (0);
 	_samples_pending_write.store (0);
-	_num_captured_loops.store (0);
+	_loop_offset.store (0);
 	_reset_last_capture_sources.store (0);
 }
 
@@ -171,8 +171,9 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 			return;
 		}
 
-		Location* loc;
-		if  (_session.config.get_punch_in () && 0 != (loc = _session.locations()->auto_punch_location ())) {
+		Location*  loc;
+		const bool punch = _session.config.get_punch_in () && 0 != (loc = _session.locations()->auto_punch_location ());
+		if (punch && _session.transport_sample () <= loc->start_sample ()) {
 			_capture_start_sample = loc->start_sample ();
 		} else if (0 != (loc = _loop_location)) { // the butler thread can reset it while this runs
 			_capture_start_sample = loc->start_sample ();
@@ -186,6 +187,9 @@ DiskWriter::check_record_status (samplepos_t transport_sample, double speed, boo
 
 		} else {
 			_capture_start_sample = _session.transport_sample ();
+			if (punch && (_last_possibly_recording & transport_rolling)) {
+				_accumulated_capture_offset = _playback_offset; // armed inside the punch range, see below
+			}
 		}
 
 		_first_recordable_sample = _capture_start_sample.value ();
@@ -593,12 +597,17 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 
 				samplecnt_t captured = _capture_captured;
 				bool        first    = true;
+				_loop_offset.store (0);
 				{
 					PBD::Mutex::Lock lm (capture_info_lock);
 					if (!capture_info.empty ()) {
-						/* recorded before, and rolling since: the source starts there */
-						const samplepos_t source_start = capture_info.front()->start;
-						captured += std::max<samplecnt_t> (0, start.samples() - source_start);
+						/* recorded before, and rolling since: the source starts there,
+						 * and what a loop repeats goes on after it */
+						const samplepos_t  source_start = capture_info.front()->start;
+						CaptureInfo const* last         = capture_info.back();
+						const samplecnt_t  offset       = std::max<samplecnt_t> (0, last->start + last->loop_offset + last->samples - _capture_start_sample.value ());
+						_loop_offset.store (offset);
+						captured += std::max<samplecnt_t> (0, _capture_start_sample.value () + offset - source_start);
 						start = timepos_t (source_start);
 						if (time_domain() != Temporal::AudioTime) {
 							start = timepos_t (start.beats());
@@ -617,8 +626,6 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 			}
 
 			_samples_pending_write.store (0);
-			_num_captured_loops.store (0);
-
 			_was_recording = true;
 
 		}
@@ -728,7 +735,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				   reconstruct their actual time; future clever MIDI looping should
 				   probably be implemented in the source instead of here.
 				*/
-				const samplecnt_t loop_offset = _num_captured_loops.load () * loop_length.samples();
+				const samplecnt_t loop_offset = _loop_offset.load ();
 				const samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
 				if (event_time < 0 || event_time < _capture_start_sample.value ()) {
 					/* Event out of range, skip. (_first_recordable_sample includes
@@ -807,7 +814,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 			if (_midi_write_source && _midi_buf && _capture_captured > 0 && _capture_start_sample) {
 				/* end the notes that are held, or their note-offs would be missing and a
 				 * later capture in this source would end them */
-				const samplepos_t end = std::max (_last_event_time, _capture_start_sample.value () + _num_captured_loops.load () * loop_length.samples() + _capture_captured);
+				const samplepos_t end = std::max (_last_event_time, _capture_start_sample.value () + _loop_offset.load () + _capture_captured);
 				for (uint8_t chn = 0; chn < 16; ++chn) {
 					for (uint8_t note = 0; note < 128; ++note) {
 						const uint8_t off[3] = { uint8_t (MIDI_CMD_NOTE_OFF | chn), note, 64 };
@@ -877,15 +884,7 @@ DiskWriter::finish_capture (std::shared_ptr<ChannelList const> c)
 		RecordInfo (ci->start, ci->samples); /* EMIT SIGNAL */
 	}
 
-	if (_loop_location) {
-		timepos_t loop_start;
-		timepos_t loop_end;
-		timecnt_t loop_length;
-		get_location_times (_loop_location, &loop_start, &loop_end, &loop_length);
-	        ci->loop_offset = _num_captured_loops.load () * loop_length.samples();
-	} else {
-		ci->loop_offset = 0;
-	}
+	ci->loop_offset = _loop_offset.load (); // also when the loop was just switched off
 
 	DEBUG_TRACE (DEBUG::CaptureAlignment, string_compose ("Finish capture, add new CI, %1 + %2 Loop-off %3\n", ci->start, ci->samples, ci->loop_offset));
 
@@ -1039,6 +1038,12 @@ DiskWriter::seek (samplepos_t /*sample*/, bool /*complete_refill*/)
 	assert (!_was_recording);
 	/* must not run concurrently with finish_capture */
 	PBD::Mutex::Lock lm (capture_info_lock);
+
+	if (!capture_info.empty ()) {
+		/* what was recorded isn't in regions yet, and part of it is still in the buffers:
+		 * a plugin was added while rolling on, for example */
+		return 0;
+	}
 
 	reset_capture ();
 	return 0;
@@ -1327,7 +1332,33 @@ DiskWriter::transport_stopped_wallclock (struct tm& when, time_t twhen, bool abo
 		}
 	}
 
-	/* XXX is there anything we can do if err != 0 ? */
+	/* No region may need more than its file has (a full disk, for example):
+	 * reading it would fail, and the track would not play on from there. */
+	samplecnt_t written = max_samplecnt;
+	for (auto const* chan : *c) {
+		if (chan->write_source) {
+			written = std::min (written, chan->write_source->length ().samples () - chan->write_source->last_capture_start_sample ());
+		}
+	}
+	if (written != max_samplecnt) {
+		samplecnt_t surplus = -written;
+		for (auto const* ci : capture_info) {
+			surplus += ci->samples;
+		}
+		if (surplus > 0) {
+			error << string_compose (_("%1: the last %2 samples were not written to disk"), _name, surplus) << endmsg;
+		}
+		while (surplus > 0 && !capture_info.empty ()) {
+			CaptureInfo* last = capture_info.back ();
+			if (last->samples > surplus) {
+				last->samples -= surplus;
+				break;
+			}
+			surplus -= last->samples;
+			delete last;
+			capture_info.pop_back ();
+		}
+	}
 
 	if (capture_info.empty()) {
 		return;
@@ -1478,7 +1509,9 @@ DiskWriter::loop (samplepos_t transport_sample)
 		// all we need to do is finish this capture, with modified capture length
 		std::shared_ptr<ChannelList const> c = channels.reader();
 
+		const samplecnt_t round = _capture_captured;
 		finish_capture (c);
+		_loop_offset.fetch_add (round); // the next round's events come after this one's
 
 		// the next region will start recording via the normal mechanism
 		// we'll set the start position to the current transport pos
@@ -1489,16 +1522,13 @@ DiskWriter::loop (samplepos_t transport_sample)
 		_was_recording = true;
 	}
 
-	/* Here we only keep track of the number of captured loops so monotonic
+	/* Here we only keep track of the length of the captured loops so monotonic
 	   event times can be delivered to the write source in process().  Trying
 	   to be clever here is a world of trouble, it is better to simply record
 	   the input in a straightforward non-destructive way.  In the future when
 	   we want to implement more clever MIDI looping modes it should be done in
 	   the Source and/or entirely after the capture is finished.
 	*/
-	if (_was_recording) {
-		_num_captured_loops.fetch_add (1);
-	}
 }
 
 void

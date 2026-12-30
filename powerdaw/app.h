@@ -124,6 +124,7 @@ private:
 	BeEventLoop       _loop;
 	std::pair<team_id, team_id> _media_teams { -1, -1 }; // when the engine was started
 	ARDOUR::Session*  _session;
+	PBD::ScopedConnection _save_requested;
 	std::string       _session_folder;
 
 	StartWindow*  _start;

@@ -599,6 +599,8 @@ App::SessionReady (ARDOUR::Session* s, const std::string& folder)
 	AutomationWatch::instance ().set_session (s); // records in Write and Touch; lets go of the session itself
 	AddRecent (folder);
 	WatchMarkers (s);
+	/* after a take: the log that would recover it is gone then */
+	s->SaveSessionRequested.connect_same_thread (_save_requested, [] (std::string) { be_app_messenger.SendMessage (kMsgAutosave); });
 
 	/* the windows notice added and removed tracks themselves (their pulse) */
 
