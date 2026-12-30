@@ -1432,6 +1432,41 @@ Item (const char* label, uint32 what, char shortcut = 0, uint32 modifiers = 0, B
 	return item;
 }
 
+/* the modern look's toolbar: a line under it */
+class Toolbar : public BGroupView
+{
+public:
+	Toolbar () : BGroupView (B_HORIZONTAL, 8) { SetFlags (Flags () | B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE); }
+	void Draw (BRect) override
+	{
+		SetHighColor (look::kLine);
+		StrokeLine (Bounds ().LeftBottom (), Bounds ().RightBottom ());
+	}
+};
+
+/* around the view switch's segments, which take its view colour for their own */
+class SegmentBox : public BGroupView
+{
+public:
+	SegmentBox () : BGroupView (B_HORIZONTAL, 0)
+	{
+		SetFlags (Flags () | B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE);
+		GroupLayout ()->SetInsets (3, 3, 3, 3);
+	}
+	void Draw (BRect) override
+	{
+		SetHighColor (look::kPanel);
+		FillRect (Bounds ());
+		SetDrawingMode (B_OP_ALPHA);
+		look::FillRound (this, Bounds (), 10, look::kRaised);
+		look::StrokeRound (this, Bounds (), 10, look::kBorder);
+		SetDrawingMode (B_OP_COPY);
+	}
+};
+
+enum { kMsgView = 'Vvew' }; // "view": 0 Stage, 1 Split, 2 Timeline, 3 Mixer
+static const char* const kViewSetting = "editor_view";
+
 /* the window whose shortcuts work in the others too */
 static std::mutex shortcuts_lock;
 static BMessenger shortcuts_target;
@@ -1534,13 +1569,17 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	help->AddItem (Item ("About PowerDAW", B_ABOUT_REQUESTED, 0, 0, be_app));
 	bar->AddItem (help);
 
-	BButton* start = new BButton ("start", "Go to start", new BMessage (kMsgStart));
-	_play          = new BButton ("play", "Play", new BMessage (kMsgPlay));
-	BButton* stop  = new BButton ("stop", "Stop", new BMessage (kMsgStop));
-	_record        = NewRecordButton ("record", new BMessage (kMsgRecord));
-	_loop          = new BButton ("loop", "Loop", new BMessage (kMsgLoop));
-	_metronome     = new BButton ("metronome", "Metronome", new BMessage (kMsgMetronome));
-	_tempo         = new BButton ("tempo", "", new BMessage (kMsgTempo));
+	/* look::Button draws as a BButton in the classic look */
+	const bool modern_look = look::Modern ();
+	BButton* start = new look::Button ("start", "Go to start", new BMessage (kMsgStart), look::Button::Plain, modern_look ? look::Button::Start : look::Button::NoIcon);
+	_play          = new look::Button ("play", "Play", new BMessage (kMsgPlay), look::Button::Primary, modern_look ? look::Button::Play : look::Button::NoIcon);
+	BButton* stop  = new look::Button ("stop", "Stop", new BMessage (kMsgStop), look::Button::Plain, modern_look ? look::Button::Stop : look::Button::NoIcon);
+	_record        = modern_look ? new look::Button ("record", "Record", new BMessage (kMsgRecord), look::Button::Record, look::Button::Dot)
+	                        : NewRecordButton ("record", new BMessage (kMsgRecord));
+	_loop          = new look::Button ("loop", "Loop", new BMessage (kMsgLoop));
+	_metronome     = new look::Button ("metronome", "Metronome", new BMessage (kMsgMetronome));
+	_tempo         = new look::Button ("tempo", "", new BMessage (kMsgTempo));
+	_record->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_metronome->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_play->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
 	_loop->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
@@ -1565,40 +1604,46 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	header_scroll->SetExplicitMinSize (BSize (kHeaderWidth, 0));
 	_vscroll = new BScrollBar ("vscroll", NULL, 0, 0, B_VERTICAL);
 
-	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
-		.Add (bar)
-		.AddGroup (B_HORIZONTAL)
-			.SetInsets (B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING, B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING)
-			.Add (start)
-			.Add (_play)
-			.Add (stop)
-			.Add (_record)
-			.Add (_loop)
-			.Add (NewPunchButton ())
-			.AddStrut (12)
-			.Add (_clock)
-			.AddStrut (12)
-			.Add (_metronome)
-			.Add (_tempo)
-			.AddGlue ()
+	/* the track headers beside the timeline */
+	BGroupView* tracks = new BGroupView (B_HORIZONTAL, 0);
+	BLayoutBuilder::Group<> (tracks)
+		.AddGroup (B_VERTICAL, 0)
+			.Add (NewRulerCorner ())
+			.Add (header_scroll)
+			.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 		.End ()
-		.AddGroup (B_HORIZONTAL, 0)
-			.AddGroup (B_VERTICAL, 0)
-				.Add (NewRulerCorner ())
-				.Add (header_scroll)
-				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
-			.End ()
-			.AddGroup (B_VERTICAL, 0)
-				.Add (_timeline)
-				.Add (_hscroll)
-			.End ()
-			.AddGroup (B_VERTICAL, 0)
-				.AddStrut (kRulerHeight)
-				.Add (_vscroll)
-				.AddStrut (B_H_SCROLL_BAR_HEIGHT)
-			.End ()
+		.AddGroup (B_VERTICAL, 0)
+			.Add (_timeline)
+			.Add (_hscroll)
+		.End ()
+		.AddGroup (B_VERTICAL, 0)
+			.AddStrut (kRulerHeight)
+			.Add (_vscroll)
+			.AddStrut (B_H_SCROLL_BAR_HEIGHT)
 		.End ();
 
+	if (!modern_look) {
+		BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
+			.Add (bar)
+			.AddGroup (B_HORIZONTAL)
+				.SetInsets (B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING, B_USE_WINDOW_SPACING, B_USE_SMALL_SPACING)
+				.Add (start)
+				.Add (_play)
+				.Add (stop)
+				.Add (_record)
+				.Add (_loop)
+				.Add (NewPunchButton ())
+				.AddStrut (12)
+				.Add (_clock)
+				.AddStrut (12)
+				.Add (_metronome)
+				.Add (_tempo)
+				.AddGlue ()
+			.End ()
+			.Add (tracks);
+	} else {
+		BuildModern (bar, start, stop, tracks);
+	}
 	BRect saved;
 	if (App::Get ()->Settings ().FindRect ("editor_frame", &saved) == B_OK) {
 		MoveTo (saved.LeftTop ());
@@ -1612,6 +1657,115 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	UpdateTitle ();
 	BMessage pulse (kMsgPulse);
 	_runner = new BMessageRunner (BMessenger (this), &pulse, 40000); // 25 Hz
+}
+
+void
+EditorWindow::BuildModern (BView* bar, BButton* start, BButton* stop, BView* tracks)
+{
+	for (BButton* b : { start, stop, _record }) {
+		b->SetExplicitSize (BSize (36, 36));
+	}
+	_play->SetExplicitSize (BSize (44, 44));
+	for (BButton* b : { start, _play, stop, _record }) {
+		b->SetToolTip (b->Label ()); // the icon replaces it
+	}
+	BButton* punch = NewPunchButton ();
+	for (BButton* b : { _loop, punch, _metronome, _tempo }) {
+		b->SetExplicitSize (BSize (B_SIZE_UNSET, 36));
+	}
+	BFont mono (be_fixed_font);
+	_tempo->SetFont (&mono);
+	mono.SetSize (be_plain_font->Size () * 17 / 13);
+	_clock->SetFont (&mono);
+	_clock->SetExplicitMinSize (BSize (mono.StringWidth ("00:00:00:00") + 8, B_SIZE_UNSET));
+	_bars = new BStringView ("bars", "");
+	mono.SetSize (be_plain_font->Size () * 12 / 13);
+	_bars->SetFont (&mono);
+
+	SegmentBox* box     = new SegmentBox ();
+	const char* names[] = { "Stage", "Split", "Timeline", "Mixer" };
+	for (int32 i = 0; i < 4; ++i) {
+		BMessage* m = new BMessage (kMsgView);
+		m->AddInt32 ("view", i);
+		_views[i] = new look::Button (names[i], names[i], m, look::Button::Segment);
+		_views[i]->SetBehavior (BButton::B_TOGGLE_BEHAVIOR);
+		_views[i]->SetExplicitSize (BSize (ceilf (be_plain_font->StringWidth (names[i])) + 26, 30));
+		box->AddChild (_views[i]);
+	}
+
+	Toolbar* toolbar = new Toolbar ();
+	BLayoutBuilder::Group<> (toolbar)
+		.SetInsets (16, 8, 16, 8)
+		.Add (start)
+		.Add (_play)
+		.Add (stop)
+		.Add (_record)
+		.Add (_loop)
+		.Add (punch)
+		.AddStrut (2)
+		.AddGroup (B_VERTICAL, 0)
+			.Add (_clock)
+			.Add (_bars)
+		.End ()
+		.Add (_tempo)
+		.Add (_metronome)
+		.AddGlue ()
+		.Add (box)
+		.AddGlue ();
+
+	_stage       = new StageView (_session);
+	_inspector   = new InspectorView (_session);
+	_mixer_slot  = new BGroupView ("mixer-slot", B_VERTICAL, 0); // the mixer goes in here
+	_tracks_area = tracks;
+	BLayoutBuilder::Group<> (this, B_VERTICAL, 0)
+		.Add (bar)
+		.Add (toolbar)
+		.AddGroup (B_HORIZONTAL, 0)
+			.AddGroup (B_VERTICAL, 0)
+				.Add (_stage)
+				.Add (tracks)
+				.Add (_mixer_slot)
+			.End ()
+			.Add (_inspector)
+		.End ();
+	for (int32 i = 0; BView* v = ChildAt (i); ++i) {
+		look::Dress (v);
+	}
+	box->SetViewColor (look::kRaised);
+	_bars->SetHighColor (look::kMuted);
+	SetView (App::Get ()->Settings ().GetInt32 (kViewSetting, 1));
+}
+
+static void
+ShowIf (BView* v, bool show)
+{
+	if (v->IsHidden (v) == show) {
+		show ? v->Show () : v->Hide ();
+	}
+}
+
+void
+EditorWindow::SetView (int32 view)
+{
+	view = std::max<int32> (0, std::min<int32> (3, view));
+	ShowIf (_stage, view <= 1);
+	ShowIf (_tracks_area, view == 1 || view == 2);
+	ShowIf (_mixer_slot, view == 3);
+	ShowIf (_inspector, view != 3);
+	/* in Split, the stage keeps the mockup's height over the timeline */
+	_stage->SetExplicitMinSize (BSize (300, view == 1 ? 262 : 200));
+	_stage->SetExplicitMaxSize (BSize (B_SIZE_UNLIMITED, view == 1 ? 262 : B_SIZE_UNLIMITED));
+	for (int32 i = 0; i < 4; ++i) {
+		_views[i]->SetValue (i == view ? B_CONTROL_ON : B_CONTROL_OFF);
+	}
+}
+
+void
+EditorWindow::SelectRoute (std::shared_ptr<Route> r)
+{
+	_selected = r;
+	_inspector->Select (r);
+	_stage->Select (r);
 }
 
 EditorWindow::~EditorWindow ()
@@ -1672,6 +1826,9 @@ EditorWindow::RebuildTracks ()
 	}
 	_lanes.swap (shown); // without those of removed tracks
 	_timeline->SetRoutes (_routes, lanes);
+	if (_inspector && std::find (_routes.begin (), _routes.end (), _selected) == _routes.end ()) {
+		SelectRoute (_routes.empty () ? NULL : _routes.front ());
+	}
 }
 
 void
@@ -1729,8 +1886,23 @@ EditorWindow::Pulse ()
 	_session->sample_to_timecode (pos, tc, true, false);
 	Temporal::BBT_Time bbt = Temporal::TempoMap::use ()->bbt_at (Temporal::timepos_t (pos));
 	BString text;
-	text.SetToFormat ("%03d|%02d|%04d   %s%02u:%02u:%02u:%02u", bbt.bars, bbt.beats, bbt.ticks,
-	                  tc.negative ? "-" : "", tc.hours, tc.minutes, tc.seconds, tc.frames);
+	if (_bars) {
+		/* the modern look: the time over the bars */
+		BString bars;
+		bars.SetToFormat ("%03d|%02d|%04d", bbt.bars, bbt.beats, bbt.ticks);
+		if (bars != _bars->Text ()) {
+			_bars->SetText (bars);
+		}
+		text.SetToFormat ("%s%02u:%02u:%02u:%02u", tc.negative ? "-" : "", tc.hours, tc.minutes, tc.seconds, tc.frames);
+		const rgb_color ink = _session->actively_recording () ? make_color (255, 122, 107) : look::kText;
+		if (ink != _clock->HighColor ()) {
+			_clock->SetHighColor (ink);
+			_clock->Invalidate ();
+		}
+	} else {
+		text.SetToFormat ("%03d|%02d|%04d   %s%02u:%02u:%02u:%02u", bbt.bars, bbt.beats, bbt.ticks,
+		                  tc.negative ? "-" : "", tc.hours, tc.minutes, tc.seconds, tc.frames);
+	}
 	if (text != _clock->Text ()) {
 		_clock->SetText (text);
 	}
@@ -1793,6 +1965,18 @@ EditorWindow::Pulse ()
 		_timeline->Invalidate (); // regions grow while recording, or changed
 	}
 	_timeline->MovePlayhead ();
+
+	if (_inspector) {
+		/* selecting a region selects its track */
+		std::shared_ptr<Track> t = _timeline->SelectedTrack ();
+		if (t != _region_track) {
+			_region_track = t;
+			if (t) {
+				SelectRoute (t);
+			}
+		}
+		_inspector->Sync ();
+	}
 
 	UpdateTitle ();
 }
@@ -1879,6 +2063,14 @@ EditorWindow::DispatchMessage (BMessage* msg, BHandler* handler)
 			}
 		}
 	}
+	if (_inspector && msg->what == B_MOUSE_DOWN) {
+		for (BView* v = dynamic_cast<BView*> (handler); v; v = v->Parent ()) {
+			if (TrackHeader* h = dynamic_cast<TrackHeader*> (v)) {
+				SelectRoute (h->route ());
+				break;
+			}
+		}
+	}
 	BWindow::DispatchMessage (msg, handler);
 }
 
@@ -1896,6 +2088,21 @@ EditorWindow::MessageReceived (BMessage* msg)
 		case kMsgPulse:
 			Pulse ();
 			break;
+
+		case kMsgView: {
+			const int32 view = msg->GetInt32 ("view", 2);
+			SetView (view);
+			RunInApp ([view] { App::Get ()->Settings ().SetInt32 (kViewSetting, view); });
+			break;
+		}
+
+		case kMsgRouteSelected: {
+			const char* id = msg->GetString ("route", NULL);
+			if (id && _inspector) {
+				SelectRoute (_session->route_by_id (PBD::ID (id)));
+			}
+			break;
+		}
 
 		case kMsgZoomIn:
 		case kMsgZoomOut: {
