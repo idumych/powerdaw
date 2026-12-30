@@ -729,6 +729,34 @@ EditAutomation ()
 	session->commit_reversible_command ();
 }
 
+/* Two controls held at the same time, as when a plugin's window lets go late: two steps, and
+ * each has its own value back. */
+static void
+HoldTwo ()
+{
+	std::shared_ptr<AutomationControl> a = PickControl (), b = PickControl ();
+	auto manual = [] (std::shared_ptr<AutomationControl> c) { return c && c->alist () && c->automation_state () == Off && !c->desc ().toggled && c->desc ().type != PanAzimuthAutomation; };
+	if (!manual (a) || !manual (b) || a.get () == b.get () || TheSession ()->actively_recording () || TheSession ()->capture_pending () || AutomationWatch::instance ().writing ()) {
+		return;
+	}
+	const double was_a = a->get_double (), was_b = b->get_double ();
+	StartTouch (a);
+	a->set_value (Within (a), PBD::Controllable::NoGroup);
+	StartTouch (b);
+	b->set_value (Within (b), PBD::Controllable::NoGroup);
+	StopTouch (a);
+	const double mid = b->get_double ();
+	b->set_value (Within (b), PBD::Controllable::NoGroup);
+	StopTouch (b);
+	if (a->get_double () == was_a || b->get_double () == was_b || mid == was_b) {
+		return; // it was set to what it had
+	}
+	TheSession ()->undo (1);
+	Check (fabs (b->get_double () - was_b) < 1e-4 * std::max (1., fabs (was_b)), "undoing the second of two holds left " + std::to_string (b->get_double ()) + " of " + std::to_string (was_b));
+	TheSession ()->undo (1);
+	Check (fabs (a->get_double () - was_a) < 1e-4 * std::max (1., fabs (was_a)), "undoing the first of two holds left " + std::to_string (a->get_double ()) + " of " + std::to_string (was_a));
+}
+
 static void
 PlayLoop (bool on)
 {
@@ -893,6 +921,7 @@ static std::vector<Change> changes = {
 	{ "add lane", 4, [] { TellEditor ('Klad'); } },
 	{ "hide lane", 2, [] { TellEditor ('Klrm'); } },
 	{ "automation point", 8, EditAutomation },
+	{ "hold two controls", 6, HoldTwo },
 	{ "automation mode", 5, [] {
 		auto            c        = PickControl ();
 		const AutoState states[] = { Off, Play, Play, Write, Touch };
@@ -1085,7 +1114,9 @@ RideAutomation (bool before)
 		if (PointsOf (c->alist ()) == was) {
 			return;
 		}
-		Check (!rolls || TheSession ()->next_undo () == "record " + c->name () + " automation", "a ride made the step " + TheSession ()->next_undo ());
+		Check (!rolls || TheSession ()->next_undo () == "record " + c->name () + " automation"
+		       || (before && TheSession ()->next_undo () == "change " + c->name () + " automation"), // it has only just begun to roll
+		       "a ride made the step " + TheSession ()->next_undo ());
 		TheSession ()->undo (1);
 		Check (PointsOf (c->alist ()) == was, "undoing a ride left " + PointsOf (c->alist ()) + " of " + was);
 	});

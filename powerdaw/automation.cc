@@ -49,7 +49,9 @@ static const struct {
 /* The engine makes undo steps for what it records while rolling, but not for a control
  * touched while stopped, which writes a point at the playhead: that one is ours, and so
  * is the change of a control that isn't automated.
- * Only used on the app thread; there is one pointer, so one touch at a time. */
+ * Only used on the app thread. One at a time: a plugin's own window can let go late, then
+ * the next touch ends that one. */
+static WeakControl                  held;
 static XMLNode*                     before_touch = NULL;
 static std::unique_ptr<ControlStep> step;
 
@@ -60,8 +62,8 @@ StartTouch (WeakControl w)
 	if (!c || !App::Get ()->Session ()) {
 		return;
 	}
-	delete before_touch;
-	before_touch = NULL;
+	StopTouch (held);
+	held = c;
 	step.reset (new ControlStep (c));
 	if (c->alist () && (c->alist ()->touch_enabled () || c->automation_state () == Write) && !c->session ().transport_rolling ()) {
 		before_touch = &c->alist ()->get_state ();
@@ -133,9 +135,18 @@ EndPass (ControlPtr c)
 void
 StopTouch (WeakControl w, double const* value)
 {
-	std::unique_ptr<ControlStep> done (step.release ());
 	ControlPtr c       = w.lock ();
+	ControlPtr now     = held.lock ();
 	Session*   session = App::Get ()->Session ();
+	if (c.get () != now.get ()) { // let go late: its step is made already
+		if (c && session) {
+			c->stop_touch (timepos_t (session->transport_sample ()));
+			EndPass (c);
+		}
+		return;
+	}
+	held.reset ();
+	std::unique_ptr<ControlStep> done (step.release ());
 	if (!c || !session) {
 		delete before_touch;
 		before_touch = NULL;
