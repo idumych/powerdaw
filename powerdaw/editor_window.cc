@@ -2061,10 +2061,7 @@ EditorWindow::MessageReceived (BMessage* msg)
 				}
 				if (!session->locations ()->auto_loop_location ()) {
 					/* no loop range yet: loop the session so far (at least 4 s) */
-					samplepos_t end = std::max (session->current_end_sample (), (samplepos_t)(4 * session->nominal_sample_rate ()));
-					Location*   loc = new Location (*session, Temporal::timepos_t (0), Temporal::timepos_t (end), "Loop", Location::IsAutoLoop);
-					session->locations ()->add (loc, true);
-					session->set_auto_loop_location (loc);
+					SetLoopRange (session, 0, std::max (session->current_end_sample (), (samplepos_t)(4 * session->nominal_sample_rate ())));
 				}
 				session->request_play_loop (true, true);
 				if (!session->transport_rolling ()) {
