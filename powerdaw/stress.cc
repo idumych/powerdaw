@@ -63,6 +63,7 @@
 
 #include "ardour/automation_watch.h"
 #include "ardour/amp.h"
+#include "ardour/audio_track.h"
 #include "ardour/audioengine.h"
 #include "ardour/automation_control.h"
 #include "ardour/automation_list.h"
