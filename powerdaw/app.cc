@@ -457,7 +457,7 @@ App::StartEngine (uint32 rate)
 		engine->stop ();
 	}
 	if (engine->set_sample_rate (rate) != 0) {
-		std::cerr << "cannot set sample rate " << rate << std::endl;
+		PBD::error << "cannot set sample rate " << rate << endmsg;
 	}
 	_media_teams = MediaTeams ();
 	if (engine->start () != 0) {
@@ -543,9 +543,9 @@ App::OpenSession (const std::string& path)
 	try {
 		s = new ARDOUR::Session (*AudioEngine::instance (), folder, state);
 	} catch (std::exception& e) {
-		std::cerr << "cannot load session: " << e.what () << std::endl;
+		PBD::error << "cannot load session: " << e.what () << endmsg; // reaches the system log too
 	} catch (...) {
-		std::cerr << "cannot load session" << std::endl;
+		PBD::error << "cannot load session" << endmsg;
 	}
 	if (!s) {
 		Warn ("The session could not be opened. The log has the details.");
@@ -583,9 +583,9 @@ App::CreateSession (const std::string& name, const std::string& parent, uint32 r
 	try {
 		s = new ARDOUR::Session (*AudioEngine::instance (), folder, name, &bus_profile);
 	} catch (std::exception& e) {
-		std::cerr << "cannot create session: " << e.what () << std::endl;
+		PBD::error << "cannot create session: " << e.what () << endmsg;
 	} catch (...) {
-		std::cerr << "cannot create session" << std::endl;
+		PBD::error << "cannot create session" << endmsg;
 	}
 	if (!s) {
 		Warn ("The session could not be created. The log has the details.");
