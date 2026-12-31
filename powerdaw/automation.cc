@@ -182,6 +182,12 @@ SetAutomated (ControlPtr c, double value)
 	StopTouch (c, &value);
 }
 
+void
+ToggleOwn (ControlPtr c)
+{
+	SetAutomated (c, c->get_save_value () > 0 ? 0 : 1);
+}
+
 TouchSlider::~TouchSlider ()
 {
 	Release ();

@@ -519,15 +519,13 @@ MixerView::MessageReceived (BMessage* msg)
 					break;
 				}
 				case kMsgMixMute:
-					c     = s->route ()->mute_control ();
-					value = on == B_CONTROL_ON;
-					RunInApp ([c, value] { SetAutomated (c, value); });
+					c = s->route ()->mute_control ();
+					RunInApp ([c] { ToggleOwn (c); });
 					c.reset ();
 					break;
 				case kMsgMixSolo:
-					c     = s->route ()->solo_control ();
-					value = on == B_CONTROL_ON;
-					RunInApp ([c, value] { SetAutomated (c, value); });
+					c = s->route ()->solo_control ();
+					RunInApp ([c] { ToggleOwn (c); });
 					c.reset ();
 					break;
 				case kMsgMixRec:

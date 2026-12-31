@@ -2385,10 +2385,10 @@ EditorWindow::MessageReceived (BMessage* msg)
 				SetControl (h->track ()->rec_enable_control (), on);
 			} else if (msg->what == kMsgTrackMute) {
 				std::shared_ptr<AutomationControl> mute = h->route ()->mute_control ();
-				RunInApp ([mute, on] { SetAutomated (mute, on); });
+				RunInApp ([mute] { ToggleOwn (mute); });
 			} else if (msg->what == kMsgTrackSolo) {
 				std::shared_ptr<AutomationControl> solo = h->route ()->solo_control ();
-				RunInApp ([solo, on] { SetAutomated (solo, on); });
+				RunInApp ([solo] { ToggleOwn (solo); });
 			} else if (msg->what == kMsgTrackGain) {
 				SetControl (h->route ()->gain_control (), slider_position_to_gain_with_max (h->gain ()->Value () / 1000.0, 2.0));
 			}

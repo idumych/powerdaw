@@ -240,11 +240,11 @@ InspectorView::MessageReceived (BMessage* msg)
 		}
 		case kMsgInsMute:
 			c = r->mute_control ();
-			RunInApp ([c, on] { SetAutomated (c, on); });
+			RunInApp ([c] { ToggleOwn (c); });
 			break;
 		case kMsgInsSolo:
 			c = r->solo_control ();
-			RunInApp ([c, on] { SetAutomated (c, on); });
+			RunInApp ([c] { ToggleOwn (c); });
 			break;
 		case kMsgInsRec:
 			if (std::shared_ptr<Track> t = std::dynamic_pointer_cast<Track> (r)) {

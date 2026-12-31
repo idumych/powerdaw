@@ -475,7 +475,6 @@ public:
 	void MessageReceived (BMessage* msg) override
 	{
 		std::weak_ptr<VCA> weak = _vca;
-		const bool         on   = msg->GetInt32 ("be:value", 0) == B_CONTROL_ON; // at click time
 		switch (msg->what) {
 			case kMsgVcaGain: {
 				const double gain = slider_position_to_gain_with_max (_gain->Value () / 1000.0, 2.0);
@@ -492,9 +491,9 @@ public:
 			case kMsgVcaSolo: {
 				const bool mute = msg->what == kMsgVcaMute;
 				_changed        = system_time ();
-				RunInApp ([weak, mute, on] {
+				RunInApp ([weak, mute] {
 					if (VcaPtr v = weak.lock ()) {
-						SetAutomated (mute ? std::shared_ptr<AutomationControl> (v->mute_control ()) : v->solo_control (), on);
+						ToggleOwn (mute ? std::shared_ptr<AutomationControl> (v->mute_control ()) : v->solo_control ());
 					}
 				});
 				break;

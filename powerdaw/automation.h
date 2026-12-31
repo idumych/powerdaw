@@ -23,6 +23,9 @@ class BStringView;
 /* on the app thread: a value set in one go (a button, a menu), which is one step to undo.
  * In Touch mode it's a touch of its own, so it's recorded. */
 void SetAutomated (std::shared_ptr<ARDOUR::AutomationControl>, double value);
+/* on the app thread: a click on Mute or Solo. The button is lit too when a VCA, or a solo
+ * further along, does it, so what counts is the control's own state, not the button's. */
+void ToggleOwn (std::shared_ptr<ARDOUR::AutomationControl>);
 
 /* on the app thread, around the values that belong to one hold of a control: one step to undo */
 void StartTouch (std::weak_ptr<ARDOUR::AutomationControl>);
