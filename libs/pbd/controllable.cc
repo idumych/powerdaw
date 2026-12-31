@@ -86,8 +86,10 @@ Controllable::set_state (const XMLNode& node, int /*version*/)
 
 	set_id (node);
 
-	if (node.get_property (X_("flags"), _flags)) {
-		_flags = Flag(_flags | (_flags & Controllable::RealTime));
+	/* old sessions (Ardour 5) lack RealTime for solo and mute: keep what the c'tor set */
+	Flag flags;
+	if (node.get_property (X_("flags"), flags)) {
+		_flags = Flag (flags | (_flags & Controllable::RealTime));
 	}
 
 	float val;
