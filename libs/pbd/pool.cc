@@ -232,14 +232,15 @@ PerThreadPool::set_trash (RingBuffer<CrossThreadPool*>* t)
 	_trash = t;
 }
 
-/** Add a CrossThreadPool to our trash, if we have one.  If not, a warning is emitted. */
+/** Add a CrossThreadPool to our trash, if we have one.  If not, it is leaked. */
 void
 PerThreadPool::add_to_trash (CrossThreadPool* p)
 {
 	PBD::Mutex::Lock lm (_trash_mutex);
 
 	if (!_trash) {
-		warning << "Pool " << p->name () << " has no trash collector; a memory leak has therefore occurred" << endmsg;
+		/* No warning: at exit, Haiku gets here on the main thread after the static destructors,
+		 * when there is no log any more. */
 		return;
 	}
 
