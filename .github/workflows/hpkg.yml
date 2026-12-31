@@ -47,6 +47,10 @@ jobs:
             rm -rf build
             pkgman install -y ./powerdaw-*-x86_64.hpkg
             timeout -s KILL 120 ardour9-lua tools/renku/old_solo.lua
+            # a crash would wait for an answer to its dialog
+            mkdir -p ~/config/settings/system/debug_server
+            echo "default_action kill" > ~/config/settings/system/debug_server/settings
+            timeout -s KILL 120 ardour9-lua tools/renku/exit_events.lua
 
       - uses: actions/upload-artifact@v4
         with:
