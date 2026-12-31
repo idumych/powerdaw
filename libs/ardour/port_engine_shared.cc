@@ -159,13 +159,18 @@ void BackendPort::disconnect_all (BackendPortHandle self)
 	 * solution. Eventually connection changes SHOULD be done in sync with processing.
 	 * delegate via _port_connection_queue (and perhaps maintain a separate list for is_connected())
 	 */
-	PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock (), PBD::Mutex::TryLock);
-	LOCK_CONNECTIONS ();
-	while (!_connections.empty ()) {
-		std::set<BackendPortPtr>::iterator it = _connections.begin ();
-		(*it)->remove_connection (self);
-		_backend.port_connect_callback (name(), (*it)->name(), false);
-		_connections.erase (it);
+	std::set<BackendPortPtr> disconnected;
+	{
+		PBD::Mutex::Lock lm (AudioEngine::instance()->process_lock (), PBD::Mutex::TryLock);
+		LOCK_CONNECTIONS ();
+		disconnected.swap (_connections);
+		for (auto const& port : disconnected) {
+			port->remove_connection (self);
+		}
+	}
+	/* not with the lock: a backend may hold _port_callback_mutex while a callback asks for connections */
+	for (auto const& port : disconnected) {
+		_backend.port_connect_callback (name(), port->name(), false);
 	}
 }
 
