@@ -1,0 +1,55 @@
+# The x86_64 package, built and tried out in a Haiku R1/beta6 VM on a GitHub runner; it
+# installs on Renku OS too. By hand, or by pushing a fix/ branch. Test the artifact on Renku
+# before it ships: it is never attached to a release here.
+name: hpkg
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['fix/**']
+
+permissions:
+  contents: read
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # "git describe" needs Ardour's tags: without .git, waf takes the revision from this file
+      - name: Revision
+        run: |
+          printf '#include "ardour/revision.h"\nnamespace ARDOUR { const char* revision = "9.12-renku-%s"; const char* date = "%s"; }\n' \
+            "$(git rev-parse --short HEAD)" "$(git log -1 --format=%cs)" > libs/ardour/revision.cc
+          rm -rf .git
+
+      - uses: cross-platform-actions/action@v1.6.0
+        with:
+          operating_system: haiku
+          version: r1beta6
+          architecture: x86-64
+          memory: 12G
+          cpu_count: 4
+          shell: bash
+          run: |
+            set -e
+            pkgman install -y gcc haiku_devel pkgconfig python3.10 boost1.90_devel \
+              aubio_devel cairo_devel curl_devel fftw_devel flac_devel glib2_devel glibmm_devel \
+              libarchive_devel liblo_devel liblrdf_devel libogg_devel libsamplerate_devel \
+              libsigc++_devel libsndfile_devel libusb_devel libxml2_devel lilv_devel lv2 \
+              raptor_devel readline_devel rubberband_devel serd_devel sord_devel sratom_devel \
+              taglib_devel vamp_plugin_sdk_devel gettext_libintl_devel
+            JOBS=4 sh powerdaw/tools/build-hpkg.sh
+            rm -rf build
+            pkgman install -y ./powerdaw-*-x86_64.hpkg
+            timeout -s KILL 120 ardour9-lua tools/renku/old_solo.lua
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hpkg-x86_64
+          path: powerdaw-*-x86_64.hpkg
+          if-no-files-found: error
