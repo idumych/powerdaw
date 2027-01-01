@@ -72,19 +72,27 @@ StartTouch (WeakControl w)
 	c->start_touch (timepos_t (c->session ().transport_sample ()));
 }
 
-/* The panner plays the width along with the position. */
-static ControlPtr
-WidthOf (ControlPtr c)
+/* the track or bus that this is the pan of, if it's one */
+static std::shared_ptr<Route>
+PannedBy (ControlPtr c)
 {
 	if (c->desc ().type == PanAzimuthAutomation) {
 		auto routes = c->session ().get_routes ();
 		for (auto const& r : *routes) {
 			if (r->pan_azimuth_control () == c) {
-				return r->pan_width_control ();
+				return r;
 			}
 		}
 	}
-	return ControlPtr ();
+	return NULL;
+}
+
+/* The panner plays the width along with the position. */
+static ControlPtr
+WidthOf (ControlPtr c)
+{
+	std::shared_ptr<Route> r = PannedBy (c);
+	return r ? r->pan_width_control () : ControlPtr ();
 }
 
 /* What was recorded until a control was let go, or got another mode, while rolling. The engine makes the undo step
@@ -188,6 +196,20 @@ ToggleOwn (ControlPtr c)
 	SetAutomated (c, c->get_save_value () > 0 ? 0 : 1);
 }
 
+/* on the app thread: to 0 dB, the centre, or a plugin's default */
+static void
+Reset (ControlPtr c)
+{
+	const double value = c->normal ();
+	StartTouch (c);
+	if (std::shared_ptr<Route> r = PannedBy (c)) {
+		PanRoute (r, value); // its width too
+	} else {
+		c->set_value (value, PBD::Controllable::UseGroup);
+	}
+	StopTouch (c, &value);
+}
+
 TouchSlider::~TouchSlider ()
 {
 	Release ();
@@ -216,6 +238,11 @@ TouchSlider::Release ()
 void
 TouchSlider::MouseDown (BPoint where)
 {
+	ControlPtr c = _control.lock ();
+	if (c && IsEnabled () && Window ()->CurrentMessage ()->GetInt32 ("clicks", 1) == 2) {
+		RunInApp ([c] { Reset (c); });
+		return;
+	}
 	Touch ();
 	BSlider::MouseDown (where);
 }
