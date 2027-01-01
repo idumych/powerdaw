@@ -134,6 +134,8 @@ public:
 	void DispatchMessage (BMessage*, BHandler*) override;
 	void MenusBeginning () override;
 	bool QuitRequested () override;
+	/* on the app thread, with the window locked, before it's closed */
+	void KeepZoom ();
 
 private:
 	void Pulse ();

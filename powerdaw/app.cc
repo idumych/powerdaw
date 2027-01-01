@@ -689,6 +689,7 @@ App::CloseViews ()
 	if (_editor && _editor->Lock ()) {
 		_settings.RemoveName (look::EditorFrameSetting ());
 		_settings.AddRect (look::EditorFrameSetting (), _editor->Frame ());
+		_editor->KeepZoom ();
 		_editor->Quit ();
 	}
 	_editor = NULL;

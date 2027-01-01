@@ -608,6 +608,7 @@ public:
 	float Scroll () const { return _scroll; }
 
 	float PixelsPerSec () const { return _pps; }
+	void  SetPixelsPerSec (float pps) { _pps = std::min (4000.f, std::max (kLeastPixelsPerSec, pps)); }
 	void  SetVScroll (float y) { _vscroll = y; Invalidate (); }
 	float VScroll () const { return _vscroll; }
 	float ContentHeight () const { return RowTop (_routes.size ()) - RowTop (0); }
@@ -617,7 +618,7 @@ public:
 	float Zoom (float factor, float anchor_x)
 	{
 		double t = (anchor_x + _scroll) / _pps;
-		_pps     = std::min (4000.f, std::max (kLeastPixelsPerSec, _pps * factor));
+		SetPixelsPerSec (_pps * factor);
 		_scroll  = std::max (0., t * _pps - anchor_x);
 		Invalidate ();
 		return _scroll;
@@ -628,7 +629,7 @@ public:
 	{
 		const double seconds = End () / (double)_session->nominal_sample_rate ();
 		if (seconds > 0) {
-			_pps = std::min (4000., std::max<double> (kLeastPixelsPerSec, (Bounds ().Width () - 8) / seconds));
+			SetPixelsPerSec ((Bounds ().Width () - 8) / seconds);
 		}
 		SetScroll (0);
 	}
@@ -1466,6 +1467,7 @@ public:
 
 enum { kMsgView = 'Vvew' }; // "view": 0 Stage, 1 Split, 2 Timeline, 3 Mixer
 static const char* const kViewSetting = "editor_view";
+static const char* const kViewNode    = "PowerDAW-timeline";
 
 /* the window whose shortcuts work in the others too */
 static std::mutex shortcuts_lock;
@@ -1591,6 +1593,12 @@ EditorWindow::EditorWindow (ARDOUR::Session* session)
 	_clock->SetExplicitMinSize (BSize (mono.StringWidth ("0000|00|0000   00:00:00:00") + 8, B_SIZE_UNSET));
 
 	_timeline = new TimelineView (session);
+	float pps;
+	if (XMLNode* view = session->instant_xml (kViewNode)) {
+		if (view->get_property ("pixels-per-second", pps)) {
+			_timeline->SetPixelsPerSec (pps);
+		}
+	}
 	_hscroll  = new look::ScrollBar ("hscroll", NULL, 0, 1000, B_HORIZONTAL);
 
 	BGroupView* headers = new BGroupView (B_VERTICAL, 0);
@@ -1859,6 +1867,15 @@ EditorWindow::DragTrack (int32 index, float screen_y, bool drop)
 		std::shared_ptr<Route> r = _routes[index], before = to < count ? _routes[to] : NULL;
 		RunInApp ([session, r, before] { MoveRoute (session, r, before); });
 	}
+}
+
+/* for the next time the session is opened; in instant.xml, so it doesn't count as a change */
+void
+EditorWindow::KeepZoom ()
+{
+	XMLNode view (kViewNode);
+	view.set_property ("pixels-per-second", _timeline->PixelsPerSec ());
+	_session->add_instant_xml (view, false);
 }
 
 /* the start of the session, wherever the playhead was */
