@@ -202,9 +202,10 @@ ToggleOwn (ControlPtr c)
 static void
 Reset (ControlPtr c)
 {
-	const double value = c->normal ();
-	if (stepped.lock () == c && c->session ().next_undo () == "change " + c->name ()) {
-		c->session ().undo (1); // the first click moved it: that's no step of its own
+	const double value   = c->normal ();
+	Session*     session = App::Get ()->Session ();
+	if (session && stepped.lock () == c && session->next_undo () == "change " + c->name ()) {
+		session->undo (1); // the first click moved it: that's no step of its own
 	}
 	StartTouch (c);
 	if (std::shared_ptr<Route> r = PannedBy (c)) {
