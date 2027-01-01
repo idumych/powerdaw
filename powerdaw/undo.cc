@@ -641,7 +641,7 @@ ControlStep::ControlStep (ControlPtr c)
 	}
 }
 
-void
+bool
 ControlStep::Done (double const* value)
 {
 	std::vector<Setting>      before, after;
@@ -668,7 +668,7 @@ ControlStep::Done (double const* value)
 		}
 	}
 	if (before.empty ()) {
-		return;
+		return false;
 	}
 	auto set = [] (std::vector<Setting> const& all) {
 		for (Setting const& s : all) {
@@ -693,6 +693,7 @@ ControlStep::Done (double const* value)
 			untouched->Restore ();
 		}
 	}, [set, after] { set (after); });
+	return true;
 }
 
 void

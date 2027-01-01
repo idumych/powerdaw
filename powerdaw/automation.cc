@@ -55,6 +55,7 @@ static const struct {
 static WeakControl                  held;
 static XMLNode*                     before_touch = NULL;
 static std::unique_ptr<ControlStep> step;
+static WeakControl                  stepped; // the last touch was of this one, and made a step
 
 void
 StartTouch (WeakControl w)
@@ -64,6 +65,7 @@ StartTouch (WeakControl w)
 		return;
 	}
 	StopTouch (held);
+	stepped.reset ();
 	held = c;
 	step.reset (new ControlStep (c));
 	if (c->alist () && (c->alist ()->touch_enabled () || c->automation_state () == Write) && !c->session ().transport_rolling ()) {
@@ -165,8 +167,8 @@ StopTouch (WeakControl w, double const* value)
 	EndPass (c, before_touch);
 	XMLNode* before = before_touch; // unless that was it
 	before_touch    = NULL;
-	if (done) {
-		done->Done (value);
+	if (done && done->Done (value)) {
+		stepped = c;
 	}
 	if (!before) {
 		return;
@@ -201,6 +203,9 @@ static void
 Reset (ControlPtr c)
 {
 	const double value = c->normal ();
+	if (stepped.lock () == c && c->session ().next_undo () == "change " + c->name ()) {
+		c->session ().undo (1); // the first click moved it: that's no step of its own
+	}
 	StartTouch (c);
 	if (std::shared_ptr<Route> r = PannedBy (c)) {
 		PanRoute (r, value); // its width too
@@ -239,7 +244,7 @@ void
 TouchSlider::MouseDown (BPoint where)
 {
 	ControlPtr c = _control.lock ();
-	if (c && IsEnabled () && Window ()->CurrentMessage ()->GetInt32 ("clicks", 1) == 2) {
+	if (c && IsEnabled () && Window ()->CurrentMessage ()->GetInt32 ("clicks", 1) > 1) {
 		RunInApp ([c] { Reset (c); });
 		return;
 	}

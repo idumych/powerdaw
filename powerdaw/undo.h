@@ -58,8 +58,9 @@ class ControlStep
 {
 public:
 	ControlStep (std::shared_ptr<ARDOUR::AutomationControl>);
-	/* value: what it was set to, for controls that the engine sets a little later */
-	void Done (double const* value = NULL);
+	/* value: what it was set to, for controls that the engine sets a little later.
+	 * False if nothing changed, so there's no step */
+	bool Done (double const* value = NULL);
 
 private:
 	struct Setting {
