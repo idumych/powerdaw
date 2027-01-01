@@ -148,6 +148,14 @@ AudioFileSource::AudioFileSource (Session& s, const XMLNode& node, bool must_exi
 	}
 
 	if (Glib::path_is_absolute (_origin)) {
+		/* not there any more, but moved into the session: it's the session's from now on */
+		const string name = Glib::path_get_basename (_origin);
+		bool         isnew;
+		uint16_t     chan;
+		string       found;
+		if (!Glib::file_test (_origin, Glib::FILE_TEST_EXISTS) && find (s, DataType::AUDIO, name, true, isnew, chan, found)) {
+			_origin = name;
+		}
 		_path = _origin;
 	}
 

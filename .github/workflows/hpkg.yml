@@ -49,7 +49,7 @@ jobs:
             # a crash would wait for an answer to its dialog
             mkdir -p ~/config/settings/system/debug_server
             echo "default_action kill" > ~/config/settings/system/debug_server/settings
-            for t in old_solo exit_events connect_race; do
+            for t in old_solo exit_events connect_race moved_source; do
               timeout -s KILL 120 ardour9-lua tools/renku/$t.lua
               echo "$t passed"
             done

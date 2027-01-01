@@ -114,7 +114,7 @@ AfterLoading (Session* session, std::string const& version)
 	std::vector<std::string> parts;
 	if (!sMissing.empty ()) {
 		parts.push_back (List (sMissing.size () == 1 ? "This file is missing, so its regions are silent:" : "These files are missing, so their regions are silent:", sMissing)
-		                 + (sMissing.size () == 1 ? "\nPut it back in its place" : "\nPut them back in their places")
+		                 + (sMissing.size () == 1 ? "\nPut it back in its place, or in the session's audiofiles folder," : "\nPut them back in their places, or in the session's audiofiles folder,")
 		                 + " and open the session again. Saving it meanwhile does no harm.");
 	}
 	const std::list<std::string> plugins = session->unknown_processors ();
