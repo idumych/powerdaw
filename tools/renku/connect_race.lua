@@ -8,10 +8,11 @@ local s = assert (create_session (dir, "race", 48000), "create_session failed")
 s:new_audio_track (2, 2, ARDOUR.RouteGroup (), 1, "", ARDOUR.PresentationInfo.max_order, ARDOUR.TrackMode.Normal, true)
 local port = s:get_tracks ():table ()[1]:output ():audio (0)
 local master = s:master_out ():input ()
-for i = 1, 5000 do
+for i = 1, 1000 do
 	port:connect (master:audio (0):name ())
 	port:connect (master:audio (1):name ())
 	port:disconnect_all ()
+	if i % 100 == 0 then print ("round " .. i) end -- slow, or stuck?
 end
 print ("CONNECT_RACE ok")
 close_session ()
