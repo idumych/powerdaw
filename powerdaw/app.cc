@@ -382,7 +382,7 @@ void
 App::AboutRequested ()
 {
 	BAboutWindow* about = new BAboutWindow ("PowerDAW", kSignature);
-	about->SetVersion ("0.1.1 (Ardour " VERSIONSTRING ")");
+	about->SetVersion ("0.2.2 (Ardour " VERSIONSTRING ")");
 	about->AddDescription ("A digital audio workstation for Renku OS, built on Ardour's engine. "
 	                       "PowerDAW is not affiliated with or endorsed by the Ardour project.");
 	/* AddCopyright () would add "All Rights Reserved", which the GPL contradicts */
